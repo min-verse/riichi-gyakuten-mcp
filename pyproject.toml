@@ -1,0 +1,13 @@
+[project]
+name = "riichi-gyakuten"
+version = "0.1.0"
+description = "A comeback coach for riichi mahjong, as an MCP server"
+requires-python = ">=3.12"
+dependencies = [
+    "mahjong>=2.3.0",
+    "mcp[cli]>=2.4.1",
+    "numpy>=2.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=9.0"]
