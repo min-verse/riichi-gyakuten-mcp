@@ -90,7 +90,7 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
         raise ValueError("winds are E, S, W or N")
     return plan(hand, dora, dora_indicator, rnd, seat, visible, judge,
                 can_riichi=scores is None or scores[me] >= 1000,
-                draws_left=draws_left)
+                draws_left=draws_left, melds=melds or "")
 
 
 if __name__ == "__main__":

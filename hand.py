@@ -54,6 +54,40 @@ def parse(text):
     return counts, reds
 
 
+def parse_melds(text):
+    """'777z 234s' -> ([("pon", 33), ("chi", 19)], suits holding a red five).
+
+    Each meld is (kind, its lowest tile).
+    """
+    groups = [g for g in re.split(r"[\s,]+", text.lower()) if g]
+    if len(groups) > 4:
+        raise ValueError(f"that's {len(groups)} melds; a hand has at most 4")
+    melds, reds = [], set()
+    for g in groups:
+        if not re.fullmatch(r"\d{3,4}[mpsz]", g):
+            raise ValueError(f"can't read meld {g!r}; write each as 3 tiles of one suit, "
+                             "separated by spaces, like 777z 234s")
+        counts, red = parse(g)
+        tiles = [t for t, c in enumerate(counts) for _ in range(c)]
+        first, same = tiles[0], len(set(tiles)) == 1
+        if len(tiles) == 4:
+            if same:
+                raise ValueError(f"{g!r} is a kan, which isn't supported yet")
+            raise ValueError(f"{g!r} has 4 tiles; a pon or chi has 3")
+        if same:
+            kind = "pon"
+        elif (first < 27 and first % 9 <= 6                 # honors can't run, nor can 89_
+              and tiles == [first, first + 1, first + 2]):
+            kind = "chi"
+        else:
+            raise ValueError(f"{g!r} is neither a pon (777z) nor a chi (234s)")
+        if reds & red:
+            raise ValueError("only one red five per suit is supported")
+        reds |= red
+        melds.append((kind, first))
+    return melds, reds
+
+
 def next_tile(t):
     if t < 27:
         return t // 9 * 9 + (t % 9 + 1) % 9
@@ -399,11 +433,20 @@ WIN_SHARE = {"ron_from_anyone_else": .4, "ron_from_rival": .2, "tsumo": .4}
 
 
 def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
-         draws_left=12, top=5):
+         draws_left=12, top=5, melds=""):
     have, reds = parse(hand)
     n = sum(have)
-    if n not in (13, 14):
-        raise ValueError(f"that's {n} tiles; give 13 (before drawing) or 14 (after)")
+    called_sets, called_reds = parse_melds(melds)
+    locked = 3 * len(called_sets)
+    if n + locked not in (13, 14):
+        raise ValueError(f"that's {n} tiles in hand with {len(called_sets)} melds; give "
+                         f"{13 - locked} (before drawing) or {14 - locked} (after)")
+    if reds & called_reds:
+        raise ValueError("only one red five per suit is supported")
+    called = [0] * 34
+    for kind, first in called_sets:
+        for t in ((first,) * 3 if kind == "pon" else (first, first + 1, first + 2)):
+            called[t] += 1
     if dora and indicator:
         raise ValueError("give dora or dora_indicator, not both")
     if not 0 <= draws_left <= 18:
@@ -414,8 +457,9 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
     seen = parse(visible)[0]
     avail = [4 - seen[t] - indicators.count(t) for t in range(34)]
     for t in range(34):
-        if have[t] > avail[t]:
-            raise ValueError(f"more than four {name(t)} between hand, visible and indicator")
+        if have[t] + called[t] > avail[t]:
+            raise ValueError(f"more than four {name(t)} between hand, melds, visible "
+                             "and indicator")
     base_note = {"hand": show(have), "dora": [name(t) for t in doras],
                  "seat_wind": HONORS[seat], "round_wind": HONORS[rnd]}
     ctx = (reds, indicators, rnd, seat, can_riichi)
