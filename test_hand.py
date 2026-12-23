@@ -4,7 +4,7 @@ import pytest
 from mahjong.shanten import Shanten
 
 from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, name, next_tile,
-                  parse, plan, routes, show)
+                  parse, parse_melds, plan, routes, show)
 from server import plan_hand
 
 ANY = ((),) * 4
@@ -99,3 +99,42 @@ def test_complete_hand():
 def test_bad_hands(bad):
     with pytest.raises(ValueError):
         plan_hand(bad)
+
+
+@pytest.mark.parametrize("text, melds, reds", [
+    ("", [], set()),
+    ("777z 234s", [("pon", 33), ("chi", 19)], set()),
+    ("312m", [("chi", 0)], set()),                  # digit order doesn't matter
+    ("406p", [("chi", 12)], {1}),                   # red five
+    ("111m 222m 333m 444m", [("pon", 0), ("pon", 1), ("pon", 2), ("pon", 3)], set()),
+])
+def test_parse_melds(text, melds, reds):
+    assert parse_melds(text) == (melds, reds)
+
+
+@pytest.mark.parametrize("bad, why", [
+    ("135m", "neither a pon"),
+    ("123z", "neither a pon"),                      # honors can't run
+    ("891m", "neither a pon"),                      # runs don't wrap
+    ("77z", "can't read meld"),
+    ("123m456p", "can't read meld"),
+    ("123m 1234p", "has 4 tiles"),
+    ("7777z", "kan"),
+    ("111m 222m 333m 444m 555m", "at most 4"),
+    ("000m", "one red five"),
+    ("406p 055p", "one red five"),
+])
+def test_bad_melds(bad, why):
+    with pytest.raises(ValueError, match=why):
+        parse_melds(bad)
+
+
+@pytest.mark.parametrize("hand, melds, why", [
+    ("234m567p2348s", "", "tiles in hand"),                 # 10 tiles, nothing called
+    ("234m567p23488s", "777z 234s", "tiles in hand"),       # 11 tiles, two melds
+    ("777z567p2348s", "777z", "more than four"),
+    ("0p23m567s2348s", "406p", "one red five"),
+])
+def test_melds_that_clash_with_the_hand(hand, melds, why):
+    with pytest.raises(ValueError, match=why):
+        plan_hand(hand, melds=melds)
