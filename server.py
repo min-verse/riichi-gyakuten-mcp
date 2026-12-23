@@ -48,21 +48,26 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               round_wind: str = "S", seat_wind: str = "",
               scores: list[int] | None = None, me: int = 0, rival: int = 1,
               dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
-              visible: str = "", draws_left: int = 12) -> dict:
-    """Plan a closed riichi hand: which yaku to aim for, what to draw, what to cut.
+              visible: str = "", draws_left: int = 12, melds: str | None = None) -> dict:
+    """Plan a riichi hand: which yaku to aim for, what to draw, what to cut.
 
     Pass scores to only recommend hands big enough to move me past the rival.
     Report what this returns; never work out points, waits or tile counts yourself.
 
-    hand: 13 tiles (before drawing) or 14 (after), like "123m779p1z2z3z368s7z".
+    hand: the tiles still in my hand, like "123m779p1z2z3z368s7z": 13 (before
+      drawing) or 14 (after), and 3 fewer for each set in melds.
       m/p/s = suits, 1z-7z = East South West North White Green Red, 0 = red five.
     dora: the bonus tile itself ("dora is 2p"). dora_indicator: the flipped tile
       (indicator 1p means dora 2p). Give one or the other. If the user just says
       "dora 2p", use dora.
     round_wind: E or S. seat_wind: E/S/W/N, only needed without scores.
     scores: four scores in turn order; me, rival, dealer are positions 0-3 in it.
-    visible: tiles seen in discards and calls. My hand and the indicator are
-      already counted. draws_left: my remaining draws this round (0-18).
+    melds: sets I have already called (pon or chi), space-separated, like
+      "777z 234s". Leave it out if I have called nothing. Kan is not supported.
+      Called tiles are locked and do not go in hand.
+    visible: tiles seen in discards and other players' calls. My hand, my melds,
+      and the indicator are already counted.
+    draws_left: my remaining draws this round (0-18).
     """
     judge = None
     seat = "ESWN".find(seat_wind.upper() or "S")
