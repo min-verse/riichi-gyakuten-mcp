@@ -1,0 +1,95 @@
+# riichi-gyakuten
+
+A comeback coach for riichi mahjong, as an MCP server. *Gyakuten* (逆転) means turning the game around.
+
+The code does all of the math, and the model only explains the results. It has two tools:
+
+- `comeback`: how big a hand do I need to pass a rival this round?
+- `plan_hand`: given my tiles, the dora, and the scores, which yaku should I aim for, what should I draw, and what should I cut?
+
+## Install
+
+You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer.
+
+```bash
+uv sync                  # install dependencies
+uv run pytest -q         # run the tests
+uv run mcp dev server.py # try the tools in a browser (also needs Node.js)
+```
+
+To use it from Claude Code, run this with the full path to your copy:
+
+```bash
+claude mcp add riichi-gyakuten -- uv --directory /path/to/riichi-gyakuten run server.py
+```
+
+## Example
+
+> I'm West and 8,000 behind first place. The scores are 33,000, 25,000, 22,000, and 20,000, I'm second, and the fourth player is dealer. My starting hand is 123m779p1z2z3z368s7z and the dora is 2p. What should I aim for?
+
+The model calls `plan_hand` with:
+
+```json
+{"hand": "123m779p1z2z3z368s7z", "dora": "2p",
+ "scores": [33000, 25000, 22000, 20000], "me": 1, "rival": 0, "dealer": 3}
+```
+
+Real output, trimmed to the first three cuts, the first three draws, and the top route:
+
+```json
+{
+  "hand": "123m779p368s1237z",
+  "dora": ["2p"],
+  "seat_wind": "West",
+  "round_wind": "South",
+  "first_to_let_go": [
+    {"tile": "1z", "keeps_percent_of_chances": 86},
+    {"tile": "7z", "keeps_percent_of_chances": 84},
+    {"tile": "2z", "keeps_percent_of_chances": 83}
+  ],
+  "best_draws": [
+    {"tile": "2p", "left": 4, "times_better": 3.9},
+    {"tile": "8p", "left": 4, "times_better": 3.5},
+    {"tile": "2z", "left": 3, "times_better": 2.9}
+  ],
+  "fastest_finish_any_value": {
+    "tiles_needed": 5,
+    "draws": "5p 6p 7p 8p 9p 1s 2s 3s 4s 5s 7s 1z 2z 3z 7z"
+  },
+  "routes": [
+    {
+      "aim_for": "chanta",
+      "guaranteed": "at least 3 han",
+      "tiles_needed": 6,
+      "best_case_chance_percent": 0.9,
+      "passes_rival": {"ron_from_anyone_else": false, "ron_from_rival": true, "tsumo": true},
+      "draws_that_help": "8p 9p 1s 2s 7s 9s 1z 2z 3z 7z",
+      "example_finish": {
+        "tiles": "123m789p11122233z",
+        "yaku": ["Riichi", "Yakuhai (round wind south)", "Chantai"],
+        "worth_by_ron": "4 han 50 fu"
+      }
+    }
+  ],
+  "assumes": "Closed hand, riichi declared, no ippatsu or ura dora, 12 draws left. Chances assume perfect foresight, so use them to compare, not predict; gaps under about 5 points are noise. Pinfu needs a two-sided wait. Ignores danger from opponents."
+}
+```
+
+In plain words: a chanta hand with riichi passes first place by tsumo or by ron off them, but not by ron off anyone else. It is a long shot from this starting hand.
+
+## Rules assumed
+
+- Four players.
+- No kiriage mangan.
+- 13 or more han counts as a yakuman.
+- Passing a rival means strictly more points, because rulesets break ties differently.
+
+## Limits
+
+- **Closed hands only.** There is no way to tell it about a pon, chi, or kan you have called.
+- **Chances are not predictions.** They assume perfect foresight, so use them only to compare choices. Small gaps are noise.
+- **No defense.** It ignores danger from opponents and does not check furiten.
+- **One rival at a time.** It does not work out your final placement against all three players.
+- **No end-of-game strategy.** It does not consider staying dealer, or being tenpai at an exhaustive draw.
+- **Riichi is assumed** when you pass no scores or have at least 1,000 points. Ippatsu and ura dora are never counted.
+- **Speed.** A hand that is far from complete can take several seconds.
