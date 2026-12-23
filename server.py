@@ -1,0 +1,92 @@
+"""Riichi Gyakuten: a comeback coach for riichi mahjong, as an MCP server.
+
+comeback:  how big a hand do I need to pass a rival?
+plan_hand: which hand should I build from these tiles to get there?
+
+Rules assumed: 4 players, no kiriage mangan, and 13+ han counts as a yakuman.
+"Pass" means strictly more points, because rulesets break ties differently.
+"""
+from mcp.server import MCPServer
+
+from hand import plan
+from points import hands, options, settle  # noqa: F401 (tests use hands, settle)
+
+mcp = MCPServer("riichi-gyakuten")
+
+
+@mcp.tool()
+def comeback(scores: list[int], me: int, rival: int, dealer: int,
+             honba: int = 0, riichi_sticks: int = 0) -> dict:
+    """Find the smallest hands that move me past a rival this round.
+
+    Use for riichi mahjong questions like "what do I need to take first?".
+    Never work the points out yourself; report what this returns.
+
+    scores: four current scores. me, rival, dealer: positions 0-3 in that list.
+    riichi_sticks: 1000-point sticks on the table, including mine if I declared.
+    Scores must already have declared riichi sticks subtracted.
+    """
+    if len(scores) != 4:
+        raise ValueError("scores needs exactly 4 numbers")
+    if any(p not in range(4) for p in (me, rival, dealer)) or me == rival:
+        raise ValueError("me, rival and dealer must be 0-3, and me != rival")
+    if honba < 0 or riichi_sticks < 0:
+        raise ValueError("honba and riichi_sticks cannot be negative")
+
+    args = (scores, me, rival, dealer, honba, riichi_sticks)
+    other = next(p for p in range(4) if p not in (me, rival))
+    return {
+        "gap": scores[rival] - scores[me],
+        "tsumo": options(*args, None),
+        "ron_from_rival": options(*args, rival),
+        "ron_from_anyone_else": options(*args, other),
+    }
+
+
+@mcp.tool()
+def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
+              round_wind: str = "S", seat_wind: str = "",
+              scores: list[int] | None = None, me: int = 0, rival: int = 1,
+              dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
+              visible: str = "", draws_left: int = 12) -> dict:
+    """Plan a closed riichi hand: which yaku to aim for, what to draw, what to cut.
+
+    Pass scores to only recommend hands big enough to move me past the rival.
+    Report what this returns; never work out points, waits or tile counts yourself.
+
+    hand: 13 tiles (before drawing) or 14 (after), like "123m779p1z2z3z368s7z".
+      m/p/s = suits, 1z-7z = East South West North White Green Red, 0 = red five.
+    dora: the bonus tile itself ("dora is 2p"). dora_indicator: the flipped tile
+      (indicator 1p means dora 2p). Give one or the other. If the user just says
+      "dora 2p", use dora.
+    round_wind: E or S. seat_wind: E/S/W/N, only needed without scores.
+    scores: four scores in turn order; me, rival, dealer are positions 0-3 in it.
+    visible: tiles seen in discards and calls. My hand and the indicator are
+      already counted. draws_left: my remaining draws this round (0-18).
+    """
+    judge = None
+    seat = "ESWN".find(seat_wind.upper() or "S")
+    if scores is not None:
+        if len(scores) != 4 or me == rival or any(
+                p not in range(4) for p in (me, rival, dealer)):
+            raise ValueError("need 4 scores, positions 0-3, and me != rival")
+        if honba < 0 or riichi_sticks < 0:
+            raise ValueError("honba and riichi_sticks cannot be negative")
+        seat = (me - dealer) % 4
+        other = next(p for p in range(4) if p not in (me, rival))
+
+        def judge(base, how):
+            loser = {"tsumo": None, "ron_from_rival": rival,
+                     "ron_from_anyone_else": other}[how]
+            end = settle(scores, me, dealer, honba, riichi_sticks, base, loser)
+            return end[me] > end[rival]
+    rnd = "ESWN".find(round_wind.upper() or "?")
+    if seat < 0 or rnd < 0:
+        raise ValueError("winds are E, S, W or N")
+    return plan(hand, dora, dora_indicator, rnd, seat, visible, judge,
+                can_riichi=scores is None or scores[me] >= 1000,
+                draws_left=draws_left)
+
+
+if __name__ == "__main__":
+    mcp.run()
