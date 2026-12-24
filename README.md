@@ -43,14 +43,14 @@ Real output, trimmed to the first three cuts, the first three draws, and the top
   "seat_wind": "West",
   "round_wind": "South",
   "first_to_let_go": [
-    {"tile": "1z", "keeps_percent_of_chances": 86},
-    {"tile": "7z", "keeps_percent_of_chances": 84},
-    {"tile": "2z", "keeps_percent_of_chances": 83}
+    {"tile": "1z", "keeps_percent_of_chances": 82},
+    {"tile": "2z", "keeps_percent_of_chances": 82},
+    {"tile": "3z", "keeps_percent_of_chances": 81}
   ],
   "best_draws": [
-    {"tile": "2p", "left": 4, "times_better": 3.9},
-    {"tile": "8p", "left": 4, "times_better": 3.5},
-    {"tile": "2z", "left": 3, "times_better": 2.9}
+    {"tile": "2p", "left": 4, "times_better": 5.9},
+    {"tile": "8p", "left": 4, "times_better": 2.8},
+    {"tile": "2z", "left": 3, "times_better": 2.8}
   ],
   "fastest_finish_any_value": {
     "tiles_needed": 5,
@@ -88,7 +88,8 @@ In plain words: a chanta hand with riichi passes first place by tsumo or by ron 
 
 ## Limits
 
-- **Called hands are partly supported.** Pass pon and chi in `melds`, such as `"777z 234s"`. Kan is not supported yet, and it does not advise whether to call.
+- **It does not advise whether to call.** Pass the pon, chi, and kan you already have in `melds`, such as `"777z 234s"`. An open kan is `"7777z"`, and a closed kan goes in brackets, `"[7777z]"`. List another player's kan in `visible` as all four tiles, `"4444s"`, and no route will use that tile.
+- **Some rare yaku are not suggested,** such as sankantsu, sanankou, and sanshoku doukou.
 - **Kuikae is not checked.** Swap-calling is not allowed, but the tool does not know which tile you just called, so a suggested cut right after a call may be illegal.
 - **No pao.** Responsibility payments for a yakuman are not counted.
 - **Chances are not predictions.** They assume perfect foresight, so use them only to compare choices. Small gaps are noise.

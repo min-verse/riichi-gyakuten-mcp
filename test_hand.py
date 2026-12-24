@@ -4,7 +4,7 @@ import pytest
 from mahjong.shanten import Shanten
 
 from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, name, next_tile,
-                  lock, open_han, parse, parse_melds, plan,
+                  least_fu, lock, open_han, parse, parse_melds, plan,
                   routes, score, show)
 from server import plan_hand
 
@@ -107,6 +107,7 @@ def test_bad_hands(bad):
     ("777z 234s", [("pon", 33), ("chi", 19)], set()),
     ("312m", [("chi", 0)], set()),                  # digit order doesn't matter
     ("406p", [("chi", 12)], {1}),                   # red five
+    ("7777z [0555s]", [("kan", 33), ("closed kan", 22)], {2}),
     ("111m 222m 333m 444m", [("pon", 0), ("pon", 1), ("pon", 2), ("pon", 3)], set()),
 ])
 def test_parse_melds(text, melds, reds):
@@ -120,7 +121,9 @@ def test_parse_melds(text, melds, reds):
     ("77z", "can't read meld"),
     ("123m456p", "can't read meld"),
     ("123m 1234p", "has 4 tiles"),
-    ("7777z", "kan"),
+    ("[777z]", "closed kan"),
+    ("[7777z", "closed kan"),
+    ("[1234m]", "four of the same"),
     ("111m 222m 333m 444m 555m", "at most 4"),
     ("000m", "one red five"),
     ("406p 055p", "one red five"),
@@ -301,3 +304,192 @@ def test_red_fives_option_changes_nothing_else():
     assert off.pop("assumes") == on.pop("assumes") + " No red fives."
     on.pop("routes"), off.pop("routes")     # example finishes may add a four-of-a-five
     assert on == off
+
+
+@pytest.mark.parametrize("melds", ["", "406p"])
+def test_red_five_routes_are_worth_what_they_guarantee(melds):
+    sets, reds = parse_melds(melds)[0], {0, 1}
+    have, avail, checked = parse("067m406p2288s13z77z")[0], [4] * 34, 0
+    called = [int(bool(melds) and t in (12, 13, 14)) for t in range(34)]
+    for label, route, han, pinfu in routes([4, 5, 6, 1, 2], [], None, reds):
+        if melds:
+            han, route = open_han(label, han, pinfu), lock(route, sets)
+        if "red" not in label or None in (han, route) or distance(have, avail, route) == 99:
+            continue
+        ex = example(have, avail, route, [], reds, [], 1, 2, not melds, sets,
+                     pinfu=bool(pinfu), called=called)
+        if pinfu and "Pinfu" not in ex["yaku"]:
+            continue                        # nearest example had no two-sided wait
+        kept = parse(ex["tiles"])[0]
+        assert all(kept[s * 9 + 4] for s in reds if f"red 5{'mps'[s]}" in label), (label, ex)
+        worth = ex["worth_by_ron"]
+        assert worth == "yakuman" or int(worth.split()[0]) >= han + (not melds), (label, ex)
+        checked += 1
+    assert checked > 50
+
+
+def test_held_red_five_can_be_what_passes_the_rival():
+    # 3,500 behind: 2 han 30 fu (2,000) off the rival passes, 1 han 30 fu (1,000) doesn't
+    s = dict(scores=[23500, 20000, 28000, 28500], me=1, rival=0, dealer=3, melds="777z")
+    red, plain = plan_hand("234m067p2348s", **s), plan_hand("234m567p2348s", **s)
+    top = next(r for r in red["routes"] if r["aim_for"] == "yakuhai Red + red 5p")
+    assert top["guaranteed"] == "at least 2 han" and top["tiles_needed"] == 1
+    assert top["passes_rival"]["ron_from_rival"]
+    assert "yakuhai Red" not in [r["aim_for"] for r in plain["routes"]]
+
+
+def test_seven_pairs_counts_dora_and_red_fives():
+    """The library must score every seven pairs route at or above our promise."""
+    rng, checked = random.Random(12), set()
+    for _ in range(60):
+        have, doras, reds = deal(rng, 13), rng.sample(range(34), 2), {0, 1}
+        indicators = [INDICATOR_FOR[d] for d in doras]
+        avail = [4 - indicators.count(t) for t in range(34)]
+        if any(h > a for h, a in zip(have, avail)):
+            continue
+        f = Future(have, avail, 12, samples=20)
+        for label, route, han, _ in routes([4, 5, 6, 1, 2], doras, None, reds):
+            if not label.startswith("chiitoitsu"):
+                continue
+            for i, hit in enumerate(f.reached(route)):
+                assert hit == (distance([int(x) for x in f.s[i]], avail, route) == 0), label
+            ex = example(have, avail, route, doras, reds, indicators, 1, 2, True)
+            worth = ex["worth_by_ron"]
+            assert worth == "yakuman" or int(worth.split()[0]) >= han + 1, (label, ex)
+            kept, away = parse(ex["tiles"])[0], distance(have, avail, route)
+            assert away == sum(max(0, k - h) for k, h in zip(kept, have)), (label, ex)
+            checked.add((label.count("dora"), label.count("red")))
+    assert {(0, 0), (1, 0), (2, 0), (0, 1), (0, 2), (2, 2)} <= checked
+
+
+def test_seven_pairs_dora_can_be_what_passes_the_rival():
+    # 7,000 behind: riichi + seven pairs + 2 dora is a mangan, which passes by any ron
+    r = plan_hand("1133m225577p99s1z", dora="2p", scores=[32000, 25000, 22000, 21000],
+                  me=1, rival=0, dealer=3)
+    top = next(x for x in r["routes"] if x["aim_for"].startswith("chiitoitsu"))
+    assert (top["aim_for"], top["guaranteed"]) == ("chiitoitsu + 2x 2p dora", "at least 5 han")
+    assert top["tiles_needed"] == 1 and all(top["passes_rival"].values())
+
+
+def all_cuts(r):
+    found = [(c["tile"], c.get("keep")) for c in r["best_cuts"]]
+    for x in [r["fastest_finish_any_value"], *r["routes"]]:
+        found += [(c["cut"], c.get("keep")) for c in x["cuts"]]
+    return found
+
+
+def test_cut_the_plain_five_and_keep_the_red_one():
+    r = plan_hand("234m2305p67789s11z")
+    cuts = all_cuts(r)
+    assert r["hand"] == "234m2305p67789s11z"
+    assert ("5p", "0p") in cuts and not any(tile == "0p" for tile, _ in cuts)
+
+
+def test_lone_red_five_is_the_last_thing_cut():
+    # The five is as useless as the East and North, so without the red it could go
+    hand = "234m{}p23478s999s14z"
+    red, plain = plan_hand(hand.format(0)), plan_hand(hand.format(5))
+    assert "5p" in [tile for tile, _ in all_cuts(plain)]
+    assert "0p" not in [tile for tile, _ in all_cuts(red)]
+    assert red["best_cuts"][0]["tile"] in ("1z", "4z")
+
+
+@pytest.mark.parametrize("hand, melds", [("234m67p2388s5z", "444z"), ("19m28p37s1234z", "123m")])
+def test_far_behind_still_gets_advice(hand, melds):
+    r = plan_hand(hand, melds=melds, scores=[60000, 10000, 15000, 15000], me=1, rival=0, dealer=3)
+    assert "none of these routes is guaranteed to pass" in r["note"]
+    assert r["routes"] and r["first_to_let_go"] and r["best_draws"]
+    assert not any(any(x["passes_rival"].values()) for x in r["routes"])
+
+
+def test_no_note_when_a_route_passes():
+    assert "note" not in plan_hand(HAND, dora="2p", **S4)
+
+
+# From the build plan's table, like test_scores. A kan counts as three of the 14 tiles.
+@pytest.mark.parametrize("melds, riichi, expected", [
+    ("7777z", False, (1, 40)), ("[7777z]", True, (2, 70))])
+def test_kan_scores(melds, riichi, expected):
+    got = score(parse("234m567p234s88s777z")[0], parse("4s")[0].index(1), False, set(), [],
+                1, 2, riichi, parse_melds(melds)[0])
+    assert (got["han"], got["fu"]) == expected and got["tiles"] == "234m567p23488s7777z"
+
+
+@pytest.mark.parametrize("melds, visible, allowed", [
+    ("", "4444s", 0),                                       # someone else's kan
+    ("4444s", "", 4), ("[4444s]", "", 4)])                  # mine: only the kan itself
+def test_a_kan_tile_fits_no_other_shape(melds, visible, allowed):
+    hand = "23m67p2356s99p" if melds else "123m67p2356s1z99p7z"
+    r = plan_hand(hand, melds=melds, visible=visible)
+    assert r["routes"]
+    for x in r["routes"]:
+        assert parse(x["example_finish"]["tiles"])[0][21] == allowed, x
+        assert "4s" not in x["draws_that_help"], x
+    assert "4s" not in [d["tile"] for d in r["best_draws"]]
+    # 234s, 345s, 456s, and a pair or second set of 4s are impossible for every route
+    sets = parse_melds(melds)[0]
+    have = [h + 3 * (t == 21) * bool(melds) for t, h in enumerate(parse(hand)[0])]
+    avail = [4 - (t == 21) * (1 if melds else 4) for t in range(34)]
+    for label, route, *_ in routes([4, 5, 6, 1], []):
+        if any(x in label for x in ("sanshoku 234", "sanshoku 345", "sanshoku 456",
+                                    "ittsu (sou)", "(234 sou)", "(345 sou)", "(456 sou)")):
+            route = lock(route, sets)
+            assert route is None or distance(have, avail, route) == 99, label
+
+
+def test_holding_a_tile_someone_kanned_is_an_error():
+    with pytest.raises(ValueError, match="more than four 4s"):
+        plan_hand("123m567p23456s88s", visible="4444s")
+
+
+def test_closed_kan_keeps_the_hand_closed():
+    r = plan_hand("234m567p2348s", melds="[7777z]")
+    assert r["melds"] == ["[7777z]"] and r["assumes"].startswith("Closed hand, riichi declared")
+    assert r["routes"][0]["aim_for"] == "yakuhai Red"
+    assert r["routes"][0]["guaranteed"] == "at least 2 han"
+    r = plan_hand("234m567p2348s", melds="7777z")
+    assert r["melds"] == ["7777z"] and r["assumes"].startswith("Open hand")
+    assert r["routes"][0]["guaranteed"] == "at least 1 han"
+
+
+@pytest.mark.parametrize("riichi", [True, False])
+def test_kan_routes_are_worth_what_they_guarantee(riichi):
+    """Han and fu, by ron and tsumo, must reach our promise in the library."""
+    rng, checked = random.Random(13), set()
+    for i in range(24):
+        kan, pon = rng.sample(range(34), 2)
+        sets = [("closed kan" if riichi else "kan", kan)]
+        if not riichi and i % 2 == 0:
+            sets.append(("pon", pon))
+        called = [3 * any(t == f for _, f in sets) for t in range(34)]
+        gone = [t for t in range(34) if t != kan and t != (pon if len(sets) == 2 else -1)]
+        have = list(called)
+        for t in rng.sample([t for t in gone for _ in range(4)], 13 - sum(called)):
+            have[t] += 1
+        dora = kan if i % 3 else rng.choice(gone)
+        ind = INDICATOR_FOR[dora]
+        avail = [4 - (t == ind) - (t == kan) for t in range(34)]
+        if any(h > a for h, a in zip(have, avail)):
+            continue
+        for label, route, han, pinfu in routes([4, 5, 6, 1, 2], [dora], None, (), [kan]):
+            route = lock(route, sets)
+            if not riichi:
+                han = open_han(label, han, pinfu)
+            if route is None or han is None or distance(have, avail, route) == 99:
+                continue
+            assert not pinfu, label                         # a kan rules pinfu out
+            ex = example(have, avail, route, [dora], set(), [ind], 1, 2, riichi, sets,
+                         called=called)
+            assert ex, label
+            target = parse(ex["tiles"])[0]
+            target[kan] -= 1
+            for tsumo in (False, True):
+                for win in (t for t in range(34) if target[t] > called[t]):
+                    got = score(target, win, tsumo, set(), [ind], 1, 2, riichi, sets)
+                    if not got["yakuman"]:
+                        assert got["han"] >= han + riichi + (riichi and tsumo), (label, got)
+                        assert got["fu"] >= least_fu(sets, not riichi, tsumo), (label, got)
+            checked.add(label.split(" + ")[0])
+            if "4x" in label:
+                checked.add("4x")
+    assert "4x" in checked and len(checked) > 15

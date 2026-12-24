@@ -70,7 +70,8 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               melds: str | None = None, red_fives: bool = True) -> dict:
     """Plan a riichi hand: which yaku to aim for, what to draw, what to cut.
 
-    Pass scores to only recommend hands big enough to move me past the rival.
+    Pass scores to recommend hands big enough to move me past the rival. If none is
+    within reach, a note says so and the routes are the best hands that fall short.
     Report what this returns; never work out points, waits or tile counts yourself.
 
     hand: the tiles still in my hand, like "123m779p1z2z3z368s7z": 13 (before
@@ -78,18 +79,21 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
       m/p/s = suits, 1z-7z = East South West North White Green Red, 0 = red five.
     dora: the bonus tile itself ("dora is 2p"). dora_indicator: the flipped tile
       (indicator 1p means dora 2p). Give one or the other. If the user just says
-      "dora 2p", use dora.
+      "dora 2p", use dora. After a kan there are more; list them all, like "2p7s".
     round_wind: E or S. seat_wind: E/S/W/N, only needed without scores.
     scores: four scores in turn order; me, rival, dealer are positions 0-3 in it.
-    melds: sets I have already called (pon or chi), space-separated, like
-      "777z 234s". Leave it out if I have called nothing. Kan is not supported.
-      Called tiles are locked and do not go in hand. An open hand can't riichi, so
-      every route returned has another yaku.
-    visible: tiles seen in discards and other players' calls. My hand, my melds,
+    melds: my pon, chi, and kan, space-separated, like "777z 234s". An open kan is
+      "7777z"; a closed kan goes in brackets, "[7777z]", and keeps the hand closed.
+      Leave it out if I have none. These tiles are locked and do not go in hand.
+      An open hand can't riichi, so every route returned has another yaku.
+    visible: tiles seen in discards and other players' calls. If someone else has a
+      kan, list all four ("4444s"), so no route uses that tile. My hand, my melds,
       and the indicator are already counted.
     draws_left: my remaining draws this round (0-18).
     red_fives: whether the game has one red five per suit (aka-ari). Set it to
       false only if the user says there are none (aka-nashi), and write 5, not 0.
+      In suggested cuts, 0p is the red five and 5p a plain one; "keep" names a red
+      five to hold on to.
     """
     judge = None
     seat = "ESWN".find(seat_wind.upper() or "S")
