@@ -2,10 +2,11 @@
 
 A comeback coach for riichi mahjong, as an MCP server. *Gyakuten* (逆転) means turning the game around.
 
-The code does all of the math, and the model only explains the results. It has two tools:
+The code does all of the math, and the model only explains the results. It has three tools:
 
 - `comeback`: how big a hand do I need to pass a rival this round, or to get out of last place? If I'm not last, how big a hand can I deal into and stay out of it?
 - `plan_hand`: given my tiles, the dora, and the scores, which yaku should I aim for, what should I draw, and what should I cut?
+- `should_call`: someone discarded a tile I could take. Should I call pon, chi, or kan, or skip it?
 
 ## Install
 
@@ -97,9 +98,10 @@ Fourth place is the most costly finish, so both tools can aim at it directly. `c
 
 ## Limits
 
-- **It does not advise whether to call.** Pass the pon, chi, and kan you already have in `melds`, such as `"777z 234s"`. An open kan is `"7777z"`, and a closed kan goes in brackets, `"[7777z]"`. List another player's kan in `visible` as all four tiles, `"4444s"`, and no route will use that tile.
+- **Calling advice leans toward skipping.** `should_call` assumes nobody else wins first and that you make no later calls, so give speed more weight late in a hand.
+- **How to write melds.** Pass the pon, chi, and kan you already have in `melds`, such as `"777z 234s"`. An open kan is `"7777z"`, and a closed kan goes in brackets, `"[7777z]"`. List another player's kan in `visible` as all four tiles, `"4444s"`, and no route will use that tile.
 - **Some rare yaku are not suggested,** such as sankantsu, sanankou, and sanshoku doukou.
-- **Kuikae is not checked.** Swap-calling is not allowed, but the tool does not know which tile you just called, so a suggested cut right after a call may be illegal.
+- **Kuikae is only checked by `should_call`.** `plan_hand` does not know which tile you just called, so its suggested cut right after a call may be illegal.
 - **No pao.** Responsibility payments for a yakuman are not counted.
 - **Chances are not predictions.** They assume perfect foresight, so use them only to compare choices. Small gaps are noise.
 - **No defense.** It ignores danger from opponents and does not check furiten.

@@ -9,7 +9,7 @@ from mahjong.hand_calculating.scores import ScoresCalculator
 from mahjong.constants import EAST, SOUTH
 
 from points import at_draw, not_last, passing, settle_draw
-from server import comeback, hands, mcp, plan_hand, settle
+from server import comeback, hands, mcp, plan_hand, settle, should_call
 
 
 @pytest.mark.parametrize("tsumo", [True, False])
@@ -40,7 +40,8 @@ def test_bad_input():
 def test_over_mcp():
     async def go():
         async with Client(mcp) as c:
-            assert [t.name for t in (await c.list_tools()).tools] == ["comeback", "plan_hand"]
+            names = [t.name for t in (await c.list_tools()).tools]
+            assert names == ["comeback", "plan_hand", "should_call"]
             r = await c.call_tool("comeback", dict(
                 scores=[33000, 25000, 22000, 20000], me=1, rival=0, dealer=3))
             assert not r.is_error
@@ -203,4 +204,45 @@ def test_plan_to_avoid_last_over_mcp():
             r = await c.call_tool("comeback", dict(
                 scores=[45000, 30000, 13400, 11600], me=3, rival=None, dealer=0))
             assert json.loads(r.content[0].text)["avoid_last"]["gap_to_third"] == 1800
+    asyncio.run(go())
+
+
+CHEAP_PON = dict(hand="234m567p2388s77z1p", discard="7z", from_left=False)
+
+
+def test_far_behind_skips_a_cheap_call():
+    r = should_call(**CHEAP_PON, scores=[45000, 25000, 20000, 10000], me=3, rival=0, dealer=0)
+    assert r["advice"] == "skip" and "cheaper" in r["why"]
+
+
+def test_dealer_far_behind_calls_to_keep_the_deal():
+    r = should_call(**CHEAP_PON, scores=[45000, 25000, 20000, 10000], me=3, rival=0, dealer=3)
+    assert r["advice"] == "pon 777z" and "ryuukyoku" in r["why"]
+
+
+def test_call_when_any_win_will_do_and_time_is_short():
+    r = should_call(**CHEAP_PON, avoid_last=True, me=3, dealer=0, draws_left=3,
+                    scores=[40000, 30000, 15400, 14600])
+    pon = next(o for o in r["options"] if o["option"] == "pon 777z")
+    assert r["advice"] == "pon 777z" and pon["worth"] > r["options"][0]["worth"]
+
+
+@pytest.mark.parametrize("scores, advice", [
+    (None, "ron"),
+    ([25500, 25000, 25000, 24500], "ron"),                      # 1,300 beats a 1,000 gap
+    ([26000, 25000, 25000, 24000], "ron if the rival discarded it"),
+    ([33000, 25000, 22000, 20000], "ron only if this is not the last hand")])
+def test_ron_is_checked_against_the_goal(scores, advice):
+    r = should_call("234m567p2388s777z", "4s", False, scores=scores, me=3, rival=0, dealer=1)
+    assert r["advice"] == advice and "Yakuhai (chun)" in r["ron"]["yaku"]
+
+
+def test_should_call_over_mcp():
+    async def go():
+        async with Client(mcp) as c:
+            r = await c.call_tool("should_call", CHEAP_PON | {"draws_left": 4})
+            r = json.loads(r.content[0].text)
+            assert [o["option"] for o in r["options"]] == ["skip", "pon 777z"]
+            bad = await c.call_tool("should_call", CHEAP_PON | {"discard": "77z"})
+            assert bad.is_error and "one tile" in bad.content[0].text
     asyncio.run(go())

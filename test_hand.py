@@ -5,9 +5,9 @@ from mahjong.shanten import Shanten
 
 from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, keiten_distance,
                   name, next_tile,
-                  least_fu, lock, open_han, parse, parse_melds, plan,
+                  least_fu, lock, open_han, parse, parse_melds, plan, possible_calls,
                   routes, score, show)
-from server import plan_hand
+from server import plan_hand, should_call
 
 ANY = ((),) * 4
 S4 = dict(scores=[33000, 25000, 22000, 20000], me=1, rival=0, dealer=3)
@@ -538,3 +538,33 @@ def test_keiten_cut_keeps_the_shape():
     r = plan_hand("234m567p23478s55p1z")
     assert r["ryuukyoku"]["tiles_from_tenpai"] == 0
     assert {"cut": "1z"} in r["ryuukyoku"]["cuts"]
+
+
+@pytest.mark.parametrize("hand, tile, from_left, expected", [
+    ("77z", "7z", False, [("pon", "77z", "7z")]),
+    ("777z", "7z", True, [("pon", "77z", "7z"), ("kan", "777z", "")]),      # honors never chi
+    ("23s", "4s", False, []),                                               # chi only from left
+    ("23s", "4s", True, [("chi", "23s", "14s")]),                           # kuikae: 1s too
+    ("34s", "2s", True, [("chi", "34s", "25s")]),
+    ("24s", "3s", True, [("chi", "24s", "3s")]),                            # a closed wait
+    ("12s", "3s", True, [("chi", "12s", "3s")]),                            # no 0s to swap
+    ("89m", "7m", True, [("chi", "89m", "7m")]),
+    ("89m1p", "1p", True, []), ("9m12p", "1p", True, []),                   # runs stay in suit
+])
+def test_possible_calls_and_kuikae(hand, tile, from_left, expected):
+    got = possible_calls(parse(hand)[0], parse(tile)[0].index(1), from_left)
+    assert [(kind, show([mine.count(t) for t in range(34)]), show([t in forbid for t in range(34)]))
+            for kind, mine, forbid in got] == expected
+
+
+def test_suggested_cut_after_a_call_follows_kuikae():
+    r = should_call("123499s567p77z12m", "4s", True)              # 1s and 4s are now forbidden
+    chi = next(o for o in r["options"] if o["option"] == "chi 234s")
+    assert chi["cut"] not in ("1s", "4s")
+
+
+def test_a_call_puts_the_red_five_in_the_meld():
+    r = should_call("234m055p2388s771z", "5p", False, draws_left=4)
+    assert {"pon 055p", "kan 0555p"} == {o["option"] for o in r["options"][1:]}
+    r = should_call("234m46p23488s771z", "0p", True, draws_left=4)
+    assert "chi 406p" in [o["option"] for o in r["options"]]

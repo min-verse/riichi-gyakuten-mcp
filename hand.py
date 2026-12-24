@@ -566,8 +566,22 @@ def discards(have, avail, route, dora, called=(0,) * 34, lone_reds=(), distance=
 WIN_SHARE = {"ron_from_anyone_else": .4, "ron_from_rival": .2, "tsumo": .4}
 
 
+def read_dora(dora, indicator):
+    """The indicator tiles, given either the dora themselves or the indicators."""
+    if dora and indicator:
+        raise ValueError("give dora or dora_indicator, not both")
+    kinds = [t for t, c in enumerate(parse(dora or indicator)[0]) for _ in range(c)]
+    return [INDICATOR_FOR[t] for t in kinds] if dora else kinds
+
+
 def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
-         draws_left=12, top=5, melds="", red_fives=True, goal="passes_rival"):
+         draws_left=12, top=5, melds="", red_fives=True, goal="passes_rival",
+         forbid=(), quick=False):
+    """The advice behind plan_hand.
+
+    forbid: tiles I may not cut this turn. quick: fewer samples and no best_draws,
+    but adds "worth", the average result over all futures, to compare positions.
+    """
     if not red_fives and "0" in hand + melds + dora + indicator + visible:
         raise ValueError("0 means a red five, but red_fives is off; write it as 5")
     have, reds = parse(hand)            # concealed tiles; called ones are added below
@@ -585,12 +599,9 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
             called[t] += 1
     kans = kan_tiles(called_sets)
     is_open = any(kind != "closed kan" for kind, _ in called_sets)
-    if dora and indicator:
-        raise ValueError("give dora or dora_indicator, not both")
     if not 0 <= draws_left <= 18:
         raise ValueError("draws_left must be 0-18")
-    kinds = [t for t, c in enumerate(parse(dora or indicator)[0]) for _ in range(c)]
-    indicators = [INDICATOR_FOR[t] for t in kinds] if dora else kinds
+    indicators = read_dora(dora, indicator)
     doras = [next_tile(t) for t in indicators]
     seen = parse(visible)[0]
     # A kan's fourth tile fills no set, so for building hands it is gone too.
@@ -619,6 +630,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
     reds = reds | called_reds
     if red_fives:
         reds = reds | {t // 9 for t in (4, 13, 22) if have[t] == 4 or t in kans}
+    fixed = [have[t] if t in forbid else called[t] for t in range(34)]      # can't be cut
     can_riichi = can_riichi and not is_open
     ctx = (reds, indicators, rnd, seat, can_riichi, called_sets, red_fives)
     values = sorted({4, 5, 6, rnd, seat})
@@ -644,7 +656,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
     away = max(0, to_tenpai(have, avail, shapes) - 1)
     keiten = {"ryuukyoku": {"tiles_from_tenpai": away} | (
         {"cuts": [cut_tile("cut", t) for t, _ in discards(
-            have, avail, shapes, doras, called, lone_reds, to_tenpai)[:5]]} if n == 14 else
+            have, avail, shapes, doras, fixed, lone_reds, to_tenpai)[:5]]} if n == 14 else
         {"draws_that_help": " ".join(name(t) for t in draws(have, avail, shapes, to_tenpai))}
         if away else {}) | {"note": "Any tenpai shape counts here, even with no yaku or a dead "
                             "wait, so calling for it is fine. Riichi would cost 1000."}}
@@ -663,9 +675,9 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         {"draws": " ".join(name(t) for t in draws(have, avail, speed))} if n == 13 else
         {"cuts": [cut_tile("cut", t) | {"tiles_that_help": sum(g.values()),
                                         "draws": " ".join(name(k) for k in g)}
-                  for t, g in discards(have, avail, speed, doras, called, lone_reds)[:3]]})
+                  for t, g in discards(have, avail, speed, doras, fixed, lone_reds)[:3]]})
 
-    future = Future(have, avail, draws_left)
+    future = Future(have, avail, draws_left, samples=5000 if quick else 20000)
     candidates = []
     for label, route, yaku_han, pinfu in routes(values, doras, double_wind, reds,
                                                 kans):
@@ -723,12 +735,14 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
     now = index(future)
     # A lone red five must beat the other cuts by more than noise (5 points).
     cuts = sorted(((index(future, t, -1), -doras.count(t), t) for t in range(34)
-                   if have[t] > called[t]),
+                   if have[t] > fixed[t]),
                   key=lambda x: (-x[0] + .05 * now * (x[2] in lone_reds), -x[1], x[2]))
     out = base_note | {"best_cuts" if n == 14 else "first_to_let_go": [
         cut_tile("tile", t) | {"keeps_percent_of_chances": round(100 * v / now)}
         for v, _, t in cuts[:5]]}
-    if n == 13:
+    if quick:
+        out["worth"] = 0 if falls_short else cuts[0][0] if n == 14 else now
+    elif n == 13:
         small = Future(have, avail, draws_left, samples=5000)   # rougher but much faster
         now = index(small) or 1
         adds = sorted(((index(small, t, 1), t) for t in range(34) if avail[t] > have[t]),
@@ -760,7 +774,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         else:
             item["cuts"] = [cut_tile("cut", t) | {"tiles_that_help": sum(g.values()),
                                                   "draws": " ".join(name(k) for k in g)}
-                            for t, g in discards(have, avail, route, doras, called,
+                            for t, g in discards(have, avail, route, doras, fixed,
                                                  lone_reds)[:3]]
         out["routes"].append(item | {"example_finish": ex})
     out |= keiten
@@ -778,3 +792,122 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
                       f"about 5 points are noise. {extra}Ignores danger from opponents."
                       + ("" if red_fives else " No red fives."))
     return out
+
+
+# ---------- calling ----------
+def possible_calls(have, tile, from_left):
+    """Every (name, my tiles used, tiles I may not cut next) for a discard."""
+    calls = []
+    if have[tile] >= 2:
+        calls.append(("pon", [tile] * 2, {tile}))
+    if have[tile] >= 3:
+        calls.append(("kan", [tile] * 3, set()))
+    for low in range(tile - 2, tile + 1) if from_left and tile < 27 else ():
+        run = [low, low + 1, low + 2]
+        if low < 0 or low // 9 != tile // 9 or low % 9 > 6:
+            continue
+        mine = [t for t in run if t != tile]
+        if all(have[t] for t in mine):
+            # Kuikae: not the called tile, nor the one completing the same run's other end
+            other = {low: low + 3, low + 2: low - 1}.get(tile)
+            swap = {other} if other is not None and other // 9 == low // 9 else set()
+            calls.append(("chi", mine, {tile} | swap))
+    return calls
+
+
+def ron_advice(have, reds, x, called_sets, ctx):
+    """(advice, why, score) if the discard x wins, else None."""
+    target = [h + (t == x) for t, h in enumerate(have)]
+    for m in called_sets:
+        for t in set_tiles(*m):
+            target[t] += 1
+    won = score(target, x, False, reds, read_dora(ctx["dora"], ctx["indicator"]), ctx["rnd"],
+                ctx["seat"], False, called_sets, ctx["red_fives"])
+    if not won:
+        return None
+    enough = {h: ctx["judge"](won["base"], h) for h in HOWS[:2]} if ctx["judge"] else {}
+    shown = describe(won) | ({ctx["goal"]: enough} if enough else {})
+    if all(enough.values()):
+        return "ron", "This tile wins" + (", and it reaches the goal." if enough else "."), shown
+    if any(enough.values()):
+        return ("ron if the rival discarded it",
+                "This tile wins, but it only reaches the goal off the rival.", shown)
+    return ("ron only if this is not the last hand",
+            "This tile wins but falls short of the goal. In the last hand that would settle my "
+            "place, unless I am dealer.", shown)
+
+
+def compare_calls(hand, tile, from_left, melds, visible, draws_left, can_riichi,
+                  keiten_helps=False, **ctx):
+    """Weigh skipping a discard against each way of calling it.
+
+    keiten_helps: would being tenpai at ryuukyoku keep my deal or reach the goal?
+    """
+    have, reds = parse(hand)
+    called_sets, called_reds = parse_melds(melds)
+    held = 3 * len(called_sets)
+    if sum(have) + held != 13:
+        raise ValueError(f"that's {sum(have)} tiles; give the {13 - held} in hand before the call")
+    counts, tile_red = parse(tile)
+    if sum(counts) != 1:
+        raise ValueError("discard must be one tile, like 7z")
+    if reds & tile_red:
+        raise ValueError("only one red five per suit is supported")
+    x = counts.index(1)
+    shared = dict(ctx, draws_left=draws_left, quick=True, top=1)
+
+    def option(label, result):
+        out = {"option": label, "worth": round(100 * float(result.get("worth", 0)), 1),
+               "tiles_from_tenpai": result["ryuukyoku"]["tiles_from_tenpai"]}
+        if "best_cuts" in result:
+            out["cut"] = result["best_cuts"][0]["tile"]
+        if result["routes"]:
+            best = result["routes"][0]
+            keep = ("aim_for", "guaranteed", "tiles_needed", ctx["goal"])
+            out["best_route"] = {k: best[k] for k in keep if k in best}
+        return out
+
+    options = [option("skip", plan(hand, melds=melds, visible=visible + show(counts, tile_red),
+                                   can_riichi=can_riichi, **shared))]
+    for kind, mine, forbid in possible_calls(have, x, from_left):
+        rest = [h - mine.count(t) for t, h in enumerate(have)]
+        # A red five goes into the meld: its han is then safe, and the plain one is free.
+        used = {t // 9 for t in mine if t in (4, 13, 22)} & reds
+        meld = show([mine.count(t) + (t == x) for t in range(34)], used | tile_red)
+        if not any(c for t, c in enumerate(rest) if t not in forbid):
+            continue                                # nothing left that kuikae lets me cut
+        if kind == "kan":                           # a kan draws a replacement tile
+            shared_now = shared | {"draws_left": min(18, draws_left + 1)}
+        else:
+            shared_now = shared | {"forbid": forbid}
+        result = plan(show(rest, reds - used), melds=f"{melds} {meld}", visible=visible,
+                      can_riichi=can_riichi, **shared_now)
+        options.append(option(f"{kind} {meld}", result))
+
+    skip, calls = options[0], sorted(options[1:], key=lambda o: -o["worth"])
+    ron = ron_advice(have, reds | tile_red | called_reds, x, called_sets, ctx)
+    if ron:
+        advice, why = ron[:2]
+    elif not calls:
+        advice, why = "skip", "This tile can't be called."
+    elif calls[0]["worth"] > max(1.1 * skip["worth"], skip["worth"] + .5):
+        advice, why = calls[0]["option"], "It is worth clearly more than skipping."
+    elif skip["worth"] == calls[0]["worth"] == 0:
+        near = min(calls, key=lambda o: o["tiles_from_tenpai"])
+        if keiten_helps and near["tiles_from_tenpai"] < skip["tiles_from_tenpai"]:
+            advice, why = near["option"], ("No win in reach is big enough, but this is closer to "
+                                           "tenpai, which would help at ryuukyoku.")
+        else:
+            advice, why = "skip", ("No win in reach is big enough either way, and calling only "
+                                   "makes the hand cheaper.")
+    else:
+        advice, why = "skip", "Calling is not clearly better, and skipping keeps more options."
+    return {"advice": advice, "why": why} | ({"ron": ron[2]} if ron else {}) | {
+        "options": [skip, *calls],
+        "worth_means": ("best-case chance of a win that reaches the goal, as a percent"
+                        if ctx["judge"] else "average points by ron, as a percent of a mangan")
+        + "; for comparing options, not predicting",
+        "assumes": "Cuts follow kuikae, and I have not declared riichi. Assumes nobody else wins "
+                   "first, which favors skipping: lean toward calling late in the hand or when "
+                   "someone looks close to winning. Ignores furiten, danger from opponents, "
+                   "later calls, and the new dora from a kan."}

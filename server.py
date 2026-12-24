@@ -2,6 +2,7 @@
 
 comeback:  how big a hand do I need to pass a rival, or to avoid last place?
 plan_hand: which hand should I build from these tiles to get there?
+should_call: someone discarded a tile I could take; should I?
 
 Rules assumed: 4 players, no kiriage mangan, and 13+ han counts as a yakuman.
 "Pass" means strictly more points, because rulesets break ties differently.
@@ -11,7 +12,7 @@ from functools import wraps
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from hand import plan
+from hand import compare_calls, plan
 from points import (at_draw, avoiding_last, hands, not_last, options,  # noqa: F401
                     passing, settle)                    # (tests use hands)
 
@@ -31,6 +32,35 @@ def tool(fn):
             raise ToolError(str(e)) from e
     mcp.tool()(run)
     return fn
+
+
+def aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind, avoid_last):
+    """Check the table state. Returns what plan() needs, and which rival is meant."""
+    if avoid_last and scores is None:
+        raise ValueError("avoid_last needs scores, me, and dealer")
+    judge, goal = None, "avoids_last" if avoid_last else "passes_rival"
+    seat = "ESWN".find(seat_wind.upper() or "S")
+    if scores is not None:
+        if avoid_last and len(scores) == 4 and me in range(4):
+            rival = min((p for p in range(4) if p != me), key=lambda p: scores[p])
+        if len(scores) != 4 or me == rival or any(
+                p not in range(4) for p in (me, rival, dealer)):
+            raise ValueError("need 4 scores, positions 0-3, and me != rival")
+        if honba < 0 or riichi_sticks < 0:
+            raise ValueError("honba and riichi_sticks cannot be negative")
+        seat = (me - dealer) % 4
+        reached = not_last(me) if avoid_last else passing(me, rival)
+        losers = {"tsumo": [None], "ron_from_rival": [rival],
+                  "ron_from_anyone_else": [p for p in range(4) if p not in (me, rival)]}
+
+        def judge(base, how):
+            return all(reached(settle(scores, me, dealer, honba, riichi_sticks, base, loser))
+                       for loser in losers[how])
+    rnd = "ESWN".find(round_wind.upper() or "?")
+    if seat < 0 or rnd < 0:
+        raise ValueError("winds are E, S, W or N")
+    return dict(judge=judge, goal=goal, rnd=rnd, seat=seat,
+                can_riichi=scores is None or scores[me] >= 1000), rival
 
 
 @tool
@@ -116,37 +146,50 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
     """
     if last_hand and scores is None:
         raise ValueError("last_hand needs scores, me, rival, and dealer")
-    if avoid_last and scores is None:
-        raise ValueError("avoid_last needs scores, me, and dealer")
-    judge, goal = None, "avoids_last" if avoid_last else "passes_rival"
-    seat = "ESWN".find(seat_wind.upper() or "S")
-    if scores is not None:
-        if avoid_last and len(scores) == 4 and me in range(4):
-            rival = min((p for p in range(4) if p != me), key=lambda p: scores[p])
-        if len(scores) != 4 or me == rival or any(
-                p not in range(4) for p in (me, rival, dealer)):
-            raise ValueError("need 4 scores, positions 0-3, and me != rival")
-        if honba < 0 or riichi_sticks < 0:
-            raise ValueError("honba and riichi_sticks cannot be negative")
-        seat = (me - dealer) % 4
-        reached = not_last(me) if avoid_last else passing(me, rival)
-        losers = {"tsumo": [None], "ron_from_rival": [rival],
-                  "ron_from_anyone_else": [p for p in range(4) if p not in (me, rival)]}
-
-        def judge(base, how):
-            return all(reached(settle(scores, me, dealer, honba, riichi_sticks, base, loser))
-                       for loser in losers[how])
-    rnd = "ESWN".find(round_wind.upper() or "?")
-    if seat < 0 or rnd < 0:
-        raise ValueError("winds are E, S, W or N")
-    result = plan(hand, dora, dora_indicator, rnd, seat, visible, judge,
-                  can_riichi=scores is None or scores[me] >= 1000,
-                  draws_left=draws_left, melds=melds or "", red_fives=red_fives, goal=goal)
+    ctx, rival = aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind,
+                     avoid_last)
+    result = plan(hand, dora, dora_indicator, visible=visible, draws_left=draws_left,
+                  melds=melds or "", red_fives=red_fives, **ctx)
     if scores is not None and "ryuukyoku" in result:
-        result["ryuukyoku"] |= at_draw(scores, me, rival, dealer, last_hand, reached, goal)
+        reached = not_last(me) if avoid_last else passing(me, rival)
+        result["ryuukyoku"] |= at_draw(scores, me, rival, dealer, last_hand, reached,
+                                       ctx["goal"])
     if avoid_last:
         result["rival"] = rival
     return result
+
+
+@tool
+def should_call(hand: str, discard: str, from_left: bool, dora: str = "",
+                dora_indicator: str = "", round_wind: str = "S", seat_wind: str = "",
+                scores: list[int] | None = None, me: int = 0, rival: int = 1,
+                dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
+                visible: str = "", draws_left: int = 12, melds: str | None = None,
+                red_fives: bool = True, avoid_last: bool = False) -> dict:
+    """Should I call pon, chi, or kan on a discard, or skip it?
+
+    Use when another player has just discarded a tile I could take. Weighs each legal
+    call against skipping, using the hand value the scores require, not just speed.
+    Report the advice and why; never work out points, waits or tile counts yourself.
+
+    hand: the tiles in my hand before the call: 13, and 3 fewer for each set in melds.
+    discard: the one tile just discarded, like "7z". Don't repeat it in visible.
+    from_left: true if the player before me in turn order (kamicha, on my left)
+      discarded it. Only then can I chi.
+    Everything else is as in plan_hand.
+    """
+    ctx, rival = aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind,
+                     avoid_last)
+    keiten_helps = False
+    if scores is not None:
+        reached = not_last(me) if avoid_last else passing(me, rival)
+        draw = at_draw(scores, me, rival, dealer, False, reached, ctx["goal"])["points"]
+        keiten_helps = me == dealer or any(
+            x[ctx["goal"]] for o in draw if o["i_am"] == "tenpai"
+            for x in o["by_tenpai_players"].values())
+    return compare_calls(hand, discard, from_left, melds or "", visible, draws_left,
+                         keiten_helps=keiten_helps, dora=dora, indicator=dora_indicator,
+                         red_fives=red_fives, **ctx)
 
 
 if __name__ == "__main__":
