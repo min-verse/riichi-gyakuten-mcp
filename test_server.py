@@ -8,7 +8,7 @@ from mahjong.hand_calculating.hand_config import HandConfig, OptionalRules
 from mahjong.hand_calculating.scores import ScoresCalculator
 from mahjong.constants import EAST, SOUTH
 
-from points import at_draw, not_last, passing, settle_draw
+from points import Placement, at_draw, not_last, passing, place, rest_of_game, settle_draw
 from server import comeback, hands, mcp, plan_hand, settle, should_call
 
 
@@ -295,3 +295,92 @@ def test_draw_outcome_can_depend_on_who_is_tenpai():
     r = at_draw([33000, 25000, 25000, 17000], me=1, rival=0, dealer=3, last_hand=True,
                 reached=passing(1, 0))
     assert by_count(r, "tenpai", "noten")["2"]["then"] == "another hand or game ends"
+
+
+UMA = [30, 10, -10, -30]
+
+
+def test_results_of_a_game_add_up_to_zero():
+    # 41,000 is 11 over 30,000, plus 30 uma and 20 oka; the others follow the same way
+    scores = [41000, 28000, 19000, 12000]
+    got = [Placement(scores, p, 0, 0, UMA, 20, 0).unchanged for p in range(4)]
+    assert [g["average_result"] for g in got] == [61, 8, -21, -48]
+    assert [g["average_place"] for g in got] == [1, 2, 3, 4]
+    no_oka = [Placement(scores, p, 0, 0, UMA, 0, 0).unchanged["average_result"] for p in range(4)]
+    assert no_oka == [46, 13, -16, -43]
+
+
+def test_ties_count_as_the_lower_place():
+    assert [place([30000, 30000, 20000, 20000], p) for p in range(4)] == [2, 2, 4, 4]
+
+
+@pytest.mark.parametrize("dealer, deals", [(0, 1), (3, 4)])
+def test_simulated_deals_only_move_points_around(dealer, deals):
+    future = rest_of_game(dealer, deals)
+    assert not future.sum(1).any() and not (future % 100).any()
+    assert abs(future.mean(0)).max() < 600                  # nobody is favored by much
+    assert not rest_of_game(dealer, 0).any()
+
+
+def test_a_lead_is_safer_with_fewer_deals_left():
+    places = [Placement([40000, 25000, 20000, 15000], 0, 1, 0, UMA, 20, n).unchanged[
+        "average_place"] for n in (0, 1, 3, 7)]
+    assert places == sorted(places) and places[0] == 1 and places[-1] < 2.5
+
+
+def test_dealer_only_stops_in_the_last_hand_when_first():
+    p = Placement([30000, 28000, 22000, 20000], 0, 0, 0, UMA, 20, 0)
+    assert p.after_win([40000, 25000, 18000, 17000])["chance_of_each_place_percent"][0] == 100
+    assert p.after_win([29000, 31000, 21000, 19000])["chance_of_each_place_percent"][0] > 0
+
+
+def test_smallest_hands_for_each_place():
+    s = dict(scores=[42000, 30000, 17000, 11000], me=3, rival=None, dealer=0)
+    r = comeback(**s, uma=UMA, rounds_left=0)
+    got = r["placement"]["smallest_hands_for_each_place"]
+    for how, loser in (("tsumo", None), ("ron_from_player_2", 2)):
+        assert list(got[how]) == ["place_3", "place_2", "place_1"]
+        assert got[how]["place_3"] == r["avoid_last"][how]          # the same question
+        for label, han, base in hands(loser is None):
+            end = settle(s["scores"], 3, 0, 0, 0, base, loser)
+            if label in got[how]["place_2"]:
+                assert place(end, 3) <= 2
+
+
+def test_uma_ranks_by_final_result():
+    # In the last hand, 200 behind second and far from first and last: any win takes second
+    s = dict(hand="234m567p2388s77z4s", me=2, rival=0, dealer=3, last_hand=True,
+             scores=[50000, 20200, 20000, 9800])
+    plan = plan_hand(**s, uma=UMA)
+    assert plan["placement"]["if_scores_stay_the_same"]["average_place"] == 3
+    for route in plan["routes"]:
+        assert route["if_i_win"]["tsumo"]["average_place"] <= 2
+        assert route["if_i_win"]["tsumo"]["average_result"] > -20
+    assert "note" not in plan and "placement" not in plan_hand(**s)
+
+
+@pytest.mark.parametrize("bad, why", [
+    (dict(uma=[30, 10, -10]), "4 numbers"), (dict(uma=[30, 10, -10, -20]), "add up to 0"),
+    (dict(uma=[-30, -10, 10, 30]), "first to fourth"), (dict(oka=-1), "oka"),
+    (dict(rounds_left=None), "needs rounds_left"), (dict(rounds_left=-1), "needs rounds_left"),
+    (dict(scores=None), "needs scores"), (dict(avoid_last=True), "not both"),
+    (dict(last_hand=True), "must be 0")])
+def test_bad_uma(bad, why):
+    args = dict(hand="123m779p1z2z3z368s7z", scores=[33000, 25000, 22000, 20000], me=1, rival=0,
+                dealer=3, uma=UMA, rounds_left=2)
+    with pytest.raises(ValueError, match=why):
+        plan_hand(**args | bad)
+
+
+def test_uma_over_mcp():
+    async def go():
+        async with Client(mcp) as c:
+            r = await c.call_tool("plan_hand", dict(
+                hand="234m567p2348s", melds="777z", uma=UMA, rounds_left=1,
+                scores=[45000, 30000, 13400, 11600], me=3, rival=2, dealer=0))
+            assert not r.is_error
+            plan = json.loads(r.content[0].text)
+            now = plan["placement"]["if_scores_stay_the_same"]["average_result"]
+            assert plan["routes"][0]["if_i_win"]["ron_from_rival"]["average_result"] > now
+            assert "equally strong" in plan["placement"]["assumes"]
+    asyncio.run(go())

@@ -614,11 +614,13 @@ def read_dora(dora, indicator):
 
 def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
          draws_left=12, top=5, melds="", red_fives=True, goal="passes_rival",
-         forbid=(), quick=False, my_discards=""):
+         forbid=(), quick=False, my_discards="", value=None):
     """The advice behind plan_hand.
 
     forbid: tiles I may not cut this turn. quick: fewer samples and no best_draws,
     but adds "worth", the average result over all futures, to compare positions.
+    value: how much a win is worth in placement, as (gain, what to show). With it,
+    routes are ranked by that gain instead of by whether they reach the goal.
     """
     if not red_fives and "0" in hand + melds + dora + indicator + visible + my_discards:
         raise ValueError("0 means a red five, but red_fives is off; write it as 5")
@@ -763,20 +765,27 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         passes = {h: (h == "tsumo" or not no_ron) and
                   judge(tsumo if h == "tsumo" else ron, h, paid_by_pao)
                   for h in HOWS} if judge else None
+        wins = {h: value(tsumo if h == "tsumo" else ron, h, paid_by_pao)
+                for h in HOWS if h == "tsumo" or not no_ron} if value else None
         candidates.append((ron, label, route, passes, pinfu, "yakuman" if yakuman else
-                           f"{han} han" + " by tsumo" * sanankou))
+                           f"{han} han" + " by tsumo" * sanankou, wins))
 
     def rank(must_pass):
         goals = []
-        for ron, label, route, passes, pinfu, han in candidates:
-            weight = sum(WIN_SHARE[h] for h in HOWS if passes[h]) if must_pass else ron / 2000
+        for ron, label, route, passes, pinfu, han, wins in candidates:
+            if wins is not None:
+                weight = sum(WIN_SHARE[h] * gain for h, (gain, _) in wins.items())
+            else:
+                weight = sum(WIN_SHARE[h] for h in HOWS if passes[h]) if must_pass \
+                    else ron / 2000
             if weight:
                 chance = future.reached(route).mean()
-                goals.append((chance * weight, weight, label, route, chance, passes, pinfu, han))
+                goals.append((chance * weight, weight, label, route, chance, passes, pinfu, han,
+                              wins))
         return sorted(goals, key=lambda g: -g[0])
 
     goals = rank(must_pass=bool(judge))
-    falls_short = bool(judge) and not any(g[4] >= .001 for g in goals)
+    falls_short = bool(judge) and not value and not any(g[4] >= .001 for g in goals)
     if falls_short:
         goals = rank(must_pass=False)
     if not goals or not goals[0][0]:
@@ -818,7 +827,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         out["note"] = (f"No hand big enough to {aim} is within reach, so none of these routes "
                        f"is guaranteed to {verb}. They are the best hands from here.")
     out["routes"], shown = [], set()
-    for _, _, label, route, chance, passes, pinfu, han in goals:
+    for _, _, label, route, chance, passes, pinfu, han, wins in goals:
         if chance < .001 or len(shown) == top:
             break
         ex = example(have, avail, route, doras, *ctx, pinfu=bool(pinfu), called=called)
@@ -831,6 +840,8 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
                 "best_case_chance_percent": round(100 * float(chance), 1)}
         if judge:
             item[goal] = passes
+        if wins:
+            item["if_i_win"] = {h: shown_as for h, (_, shown_as) in wins.items()}
         if n == 13:
             item["draws_that_help"] = " ".join(name(t) for t in got)
         else:

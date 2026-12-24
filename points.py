@@ -1,6 +1,10 @@
 """Riichi points: payments, final scores, and the smallest hand that passes a rival."""
+import random
+from functools import lru_cache
 from itertools import combinations
 from math import ceil
+
+import numpy as np
 
 LIMITS = [(5, 2000, "mangan"), (6, 3000, "haneman"), (8, 4000, "baiman"),
           (11, 6000, "sanbaiman"), (13, 8000, "yakuman")]
@@ -160,6 +164,96 @@ def avoiding_last(scores, me, dealer, honba, sticks):
             "gap_to_third": min(scores[p] for p in others) - scores[me],
             "tsumo": options(*args, None, reached)} | {
             f"ron_from_player_{p}": options(*args, p, reached) for p in others}
+
+
+# ---------- placement ----------
+# A rough guess at an average table, used only to play out the deals after this one:
+# how often a hand is drawn, tenpai at a draw, won by tsumo, and worth each base.
+DRAWN, TENPAI, BY_TSUMO = .16, .45, .4
+WORTH = {240: 20, 480: 25, 960: 20, 1920: 10, 2000: 15, 3000: 8, 4000: 2}
+
+
+@lru_cache(None)
+def rest_of_game(dealer, deals, honba=0, samples=4000):
+    """Score changes over the deals still to come, as [sample, player].
+
+    Everyone is equally strong. The changes don't depend on the scores, so the same
+    futures can be added to any scores, which compares them on equal luck. That
+    leaves out riichi sticks, extra rounds, and the game ending below zero.
+    """
+    if not deals:
+        return np.zeros((1, 4), int)
+    rng, out = random.Random(1), []
+    for _ in range(samples):
+        change, east, left, repeats = [0] * 4, dealer, deals, honba
+        while left:
+            if rng.random() < DRAWN:
+                tenpai = [p for p in range(4) if rng.random() < TENPAI]
+                change, stays, drawn = settle_draw(change, tenpai), east in tenpai, True
+            else:
+                winner = rng.randrange(4)
+                loser = None if rng.random() < BY_TSUMO else \
+                    rng.choice([p for p in range(4) if p != winner])
+                base = rng.choices(list(WORTH), list(WORTH.values()))[0]
+                change = settle(change, winner, east, repeats, 0, base, loser)
+                stays, drawn = winner == east, False
+            repeats = repeats + 1 if stays or drawn else 0
+            if not stays:
+                east, left = (east + 1) % 4, left - 1
+        out.append(change)
+    return np.array(out)
+
+
+def place(end, me):
+    """My placement, 1-4. A tie counts as the lower place, since rulesets differ."""
+    return sum(s >= end[me] for s in end)
+
+
+class Placement:
+    """What scores are worth to me once uma and oka are added.
+
+    A result is in thousands of points, and the four results of a game add up to 0.
+    rounds_left: deals after this one, not counting repeats. 0 is the last hand.
+    """
+    def __init__(self, scores, me, dealer, honba, uma, oka, rounds_left):
+        self.scores, self.me, self.dealer, self.honba = scores, me, dealer, honba
+        self.uma, self.oka, self.rounds_left = np.array(uma), oka, rounds_left
+        self.unchanged = self.outlook(scores, rest_of_game((dealer + 1) % 4, rounds_left))
+
+    def outlook(self, end, future):
+        ends = np.array(end) + future
+        mine = ends[:, self.me]
+        places = (ends >= mine[:, None]).sum(1)
+        results = mine / 1000 - 25 - self.oka / 4 + self.uma[places - 1] + \
+            self.oka * (places == 1)
+        return {"average_place": round(float(places.mean()), 2),
+                "average_result": round(float(results.mean()), 1),
+                "chance_of_each_place_percent": [
+                    round(100 * float((places == p).mean())) for p in range(1, 5)]}
+
+    def after_win(self, end):
+        """The outlook once I win and the scores become end."""
+        if self.me != self.dealer:
+            future = rest_of_game((self.dealer + 1) % 4, self.rounds_left)
+        elif not self.rounds_left and place(end, self.me) == 1:     # agariyame
+            future = rest_of_game(self.me, 0)
+        else:                                                       # I stay dealer
+            future = rest_of_game(self.me, self.rounds_left + 1, self.honba + 1)
+        return self.outlook(end, future)
+
+    def smallest_hands(self, sticks, loser):
+        """For each place above mine, the smallest wins that put me there right away."""
+        args = (self.scores, self.me, self.dealer, self.honba, sticks, loser)
+        return {f"place_{p}": options(*args, lambda end: place(end, self.me) <= p)
+                for p in range(place(self.scores, self.me) - 1, 0, -1)}
+
+    def assumes(self):
+        text = "Results are in thousands of points, with uma and oka. Ties count as the lower place."
+        if self.rounds_left or self.me == self.dealer:
+            text += (" Later deals are simulated with four equally strong players and rough "
+                     "guesses at how often hands are won and how big they are, so use the "
+                     "averages to compare, not predict. No extra rounds or busting.")
+        return text
 
 
 def base_points(han: int, fu: int, yakuman: bool = False) -> int:

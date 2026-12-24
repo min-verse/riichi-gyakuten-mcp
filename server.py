@@ -7,13 +7,13 @@ should_call: someone discarded a tile I could take; should I?
 Rules assumed: 4 players, no kiriage mangan, and 13+ han counts as a yakuman.
 "Pass" means strictly more points, because rulesets break ties differently.
 """
-from functools import wraps
+from functools import lru_cache, wraps
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from hand import compare_calls, plan
-from points import (at_draw, avoiding_last, base_points, hands, not_last, options,  # noqa: F401
+from points import (Placement, at_draw, avoiding_last, base_points, hands, not_last, options,  # noqa: F401
                     passing, settle)                    # (tests use hands)
 
 mcp = MCPServer("riichi-gyakuten")
@@ -37,6 +37,21 @@ def tool(fn):
 def check_pao(pao, me, scores):
     if pao is not None and (scores is None or pao == me or pao not in range(4)):
         raise ValueError("pao is another player's position, 0-3, and needs scores")
+
+
+def placement(scores, me, dealer, honba, uma, oka, rounds_left):
+    """Check the uma settings. Returns what they make a finish worth."""
+    if scores is None:
+        raise ValueError("uma needs scores, me, and dealer")
+    if len(uma) != 4 or sum(uma) or sorted(uma, reverse=True) != list(uma):
+        raise ValueError("uma is 4 numbers from first to fourth that add up to 0, in "
+                         "thousands, like [30, 10, -10, -30]")
+    if oka < 0:
+        raise ValueError("oka cannot be negative; use 0 if there is none")
+    if rounds_left is None or rounds_left not in range(12):
+        raise ValueError("uma needs rounds_left, the deals after this one: 0 in the last "
+                         "hand, 1 in South 3, 7 in East 1")
+    return Placement(scores, me, dealer, honba, uma, oka, rounds_left)
 
 
 def aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind, avoid_last,
@@ -73,7 +88,9 @@ def aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind, 
 
 @tool
 def comeback(scores: list[int], me: int, rival: int | None, dealer: int,
-             honba: int = 0, riichi_sticks: int = 0, pao: int | None = None) -> dict:
+             honba: int = 0, riichi_sticks: int = 0, pao: int | None = None,
+             uma: list[int] | None = None, oka: int = 20,
+             rounds_left: int | None = None) -> dict:
     """Find the smallest hands that move me past a rival, or out of last place.
 
     Use for riichi mahjong questions like "what do I need to take first?" and "what
@@ -87,6 +104,13 @@ def comeback(scores: list[int], me: int, rival: int | None, dealer: int,
     rival: null if the question is only about avoiding last place.
     pao: the player who fed me the call completing three dragon or four wind sets, if
       any. They pay for that yakuman, and "yakuman_with_pao" says if it is enough.
+    uma: placement bonuses from first to fourth, in thousands, like [30, 10, -10, -30].
+      Adds "placement": my average place and result if the scores stay as they are, and
+      the smallest hands that lift me to each higher place straight away. Needs
+      rounds_left. Ask the user for their uma instead of guessing it.
+    oka: the first place bonus in thousands: 20 if players start with 25,000 and are
+      measured against 30,000, or 0 if there is none.
+    rounds_left: deals after this one, not counting repeats: 0 in South 4, 7 in East 1.
     riichi_sticks: 1000-point sticks on the table, including mine if I declared.
     Scores must already have declared riichi sticks subtracted.
     """
@@ -107,6 +131,15 @@ def comeback(scores: list[int], me: int, rival: int | None, dealer: int,
             f"ron_from_player_{p}": reached(settle(*args, base_points(13, 30, True), p, pao))
             for p in range(4) if p != me} | {
             "tsumo": reached(settle(*args, base_points(13, 30, True), None, pao))}
+    if uma is not None:
+        worth = placement(scores, me, dealer, honba, uma, oka, rounds_left)
+        last["placement"] = {
+            "if_scores_stay_the_same": worth.unchanged,
+            "smallest_hands_for_each_place": {
+                "tsumo": worth.smallest_hands(riichi_sticks, None)} | {
+                f"ron_from_player_{p}": worth.smallest_hands(riichi_sticks, p)
+                for p in range(4) if p != me},
+            "assumes": worth.assumes()}
     if rival is None:
         return last
     other = next(p for p in range(4) if p not in (me, rival))
@@ -126,7 +159,9 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               visible: str = "", draws_left: int = 12,
               melds: str | None = None, red_fives: bool = True,
               last_hand: bool = False, avoid_last: bool = False, my_discards: str = "",
-              pao: int | None = None, extra_round: bool = True) -> dict:
+              pao: int | None = None, extra_round: bool = True,
+              uma: list[int] | None = None, oka: int = 20,
+              rounds_left: int | None = None) -> dict:
     """Plan a riichi hand: which yaku to aim for, what to draw, what to cut.
 
     Pass scores to recommend hands big enough to move me past the rival. If none is
@@ -166,11 +201,41 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
     pao: the player who fed me the call completing three dragon or four wind sets, if
       any. They pay for that yakuman. Needs scores.
     extra_round: whether the game goes on past the last hand while nobody has 30,000.
+    uma: placement bonuses from first to fourth, in thousands, like [30, 10, -10, -30].
+      Ranks routes by how much a win improves my final result, instead of by passing one
+      rival, and adds "if_i_win" to each: my average place and result after that win.
+      Use it when the user wants the best overall finish. Needs scores and rounds_left,
+      and can't be combined with avoid_last. Ask for their uma instead of guessing it.
+    oka: the first place bonus in thousands: 20 if players start with 25,000 and are
+      measured against 30,000, or 0 if there is none.
+    rounds_left: deals after this one, not counting repeats: 0 in South 4, 7 in East 1.
+      Only needed with uma, and may be left out if last_hand is true.
     """
     if last_hand and scores is None:
         raise ValueError("last_hand needs scores, me, rival, and dealer")
     ctx, rival = aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind,
                      avoid_last, pao)
+    worth = None
+    if uma is not None:
+        if avoid_last:
+            raise ValueError("give uma or avoid_last, not both; uma already counts last place")
+        if last_hand and rounds_left:
+            raise ValueError("rounds_left must be 0 in the last hand")
+        worth = placement(scores, me, dealer, honba, uma, oka, 0 if last_hand else rounds_left)
+        spread = uma[0] - uma[3] + oka or 1
+
+        @lru_cache(None)
+        def value(base, how, paid_by_pao=False):
+            """(gain over the scores staying the same, the outlook) for a win."""
+            losers = {"tsumo": [None], "ron_from_rival": [rival], "ron_from_anyone_else": [
+                p for p in range(4) if p not in (me, rival)]}[how]
+            looks = [worth.after_win(settle(scores, me, dealer, honba, riichi_sticks, base, p,
+                                            pao if paid_by_pao else None)) for p in losers]
+            shown = {k: round(sum(x[k] for x in looks) / len(looks), 2)
+                     for k in ("average_place", "average_result")}
+            gain = shown["average_result"] - worth.unchanged["average_result"]
+            return max(0, gain) / spread, shown
+        ctx["value"] = value
     result = plan(hand, dora, dora_indicator, visible=visible, draws_left=draws_left,
                   melds=melds or "", red_fives=red_fives, my_discards=my_discards, **ctx)
     if scores is not None and "ryuukyoku" in result:
@@ -179,6 +244,9 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
                                        ctx["goal"], extra_round)
     if avoid_last:
         result["rival"] = rival
+    if worth:
+        result["placement"] = {"if_scores_stay_the_same": worth.unchanged,
+                               "assumes": worth.assumes()}
     return result
 
 

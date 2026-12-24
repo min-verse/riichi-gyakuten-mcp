@@ -86,6 +86,15 @@ In plain words: a chanta hand with riichi passes first place by tsumo or by ron 
 
 Fourth place is the most costly finish, so both tools can aim at it directly. `comeback` always returns an `avoid_last` part. In `plan_hand`, set `avoid_last` to true to look for hands that leave you ahead of at least one player, instead of passing a chosen rival.
 
+### Uma and expected placement
+
+Pass your `uma` and `rounds_left` (the deals after this one: 0 in South 4, 7 in East 1) to weigh every placement instead of one goal:
+
+- `plan_hand` ranks routes by how much a win improves your final result, and shows your average place and result after each kind of win.
+- `comeback` shows where you stand now, and the smallest hands that lift you to each higher place.
+
+In the last hand, the placement after a win is exact, unless you win as dealer without taking first, which means another hand. Earlier in the game, the remaining deals are simulated with four equally strong players.
+
 ## Rules assumed
 
 - Four players.
@@ -93,6 +102,7 @@ Fourth place is the most costly finish, so both tools can aim at it directly. `c
 - One red five per suit (aka-ari). For games without them (aka-nashi), set `red_fives` to false.
 - The dealer keeps the deal when tenpai at an exhaustive draw, and tenpai with no yaku (keiten) counts.
 - If nobody has 30,000 points after the last hand, there is an extra round. Set `extra_round` to false if you don't play this way.
+- Players start with 25,000 points. The first place bonus (oka) is 20,000 points, so set `oka` to 0 if you play without one. There is no default uma.
 - No kiriage mangan.
 - 13 or more han counts as a yakuman.
 - Passing a rival means strictly more points, because rulesets break ties differently. For the same reason, tying for last counts as last.
@@ -108,6 +118,8 @@ Fourth place is the most costly finish, so both tools can aim at it directly. `c
 - **Furiten needs your discards.** List them in `my_discards`. Temporary furiten, from passing on a winning tile, is not checked.
 - **Chances are not predictions.** They assume perfect foresight, so use them only to compare choices. Small gaps are noise.
 - **No defense.** It ignores danger from opponents.
-- **One goal at a time.** It aims to pass one rival or to avoid last place. It does not weigh uma or work out your expected final placement.
+- **Expected placement is rough.** The simulated deals use guesses at how often hands are won and how big they are. They ignore riichi sticks, extra rounds, negative scores, and how well each player plays.
+- **Uma compares wins, not losses.** It weighs what a win would gain you, not the risk of dealing in on the way.
+- **`should_call` does not use uma yet.** It aims to pass one rival or to avoid last place.
 - **Ryuukyoku.** It does not estimate how likely you or anyone else is to be tenpai. It ignores leftover riichi sticks, nagashi mangan, and negative scores ending the game.
 - **Riichi is assumed** when you pass no scores or have at least 1,000 points. Ippatsu and ura dora are never counted.
