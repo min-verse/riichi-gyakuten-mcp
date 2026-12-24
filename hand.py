@@ -6,7 +6,7 @@ yaku written as filters on those tables. The route's distance is 14 minus the
 most tiles any allowed finished hand shares with yours. This is exact.
 """
 import re
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import combinations, combinations_with_replacement, product
 
 import numpy as np
@@ -510,7 +510,23 @@ class Future:
 
 
 # ---------- advice ----------
-def draws(have, avail, route):
+def keiten_distance(have, avail, route, kans=()):
+    """Like distance(), but the last tile may be one that is all gone.
+
+    A hand waiting on tiles that others have used up can't win, but it is still
+    tenpai at ryuukyoku. So 1 or less means tenpai. Waiting on a tile I hold all
+    four of, or kanned myself, doesn't count.
+    """
+    low = distance(have, avail, route)
+    for t in range(34):
+        if low > 1 and avail[t] < 4 - (t in kans):
+            more = list(avail)
+            more[t] += 1
+            low = min(low, distance(have, more, route))
+    return low
+
+
+def draws(have, avail, route, distance=distance):
     now, got = distance(have, avail, route), {}
     for t in range(34):
         if avail[t] > have[t]:
@@ -521,7 +537,7 @@ def draws(have, avail, route):
     return got
 
 
-def discards(have, avail, route, dora, called=(0,) * 34, lone_reds=()):
+def discards(have, avail, route, dora, called=(0,) * 34, lone_reds=(), distance=distance):
     """Cuts that keep the route closest, widest draw first. Called tiles stay.
 
     A red five with no plain five beside it goes only if nothing else will do.
@@ -538,7 +554,7 @@ def discards(have, avail, route, dora, called=(0,) * 34, lone_reds=()):
         have[t] -= 1
         a = list(avail)
         a[t] -= 1                                   # the cut tile is gone
-        got = draws(have, a, route)
+        got = draws(have, a, route, distance)
         have[t] += 1
         out.append((t, got))
     out.sort(key=lambda x: (-sum(x[1].values()), dora.count(x[0]), x[0]))
@@ -622,8 +638,19 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         basics = [r for label, route, han, pinfu in routes(values, [], double_wind)
                   if open_han(label, han, pinfu) and (r := lock(route, called_sets))]
     near = min(distance(have, avail, r) for r in basics)
+    # Tenpai at ryuukyoku needs only a shape, so any four sets and a pair will do.
+    shapes = [r for r in (lock(x, called_sets) for x in (((),) * 4, "pairs", "orphans")) if r]
+    to_tenpai = partial(keiten_distance, kans=kans)
+    away = max(0, to_tenpai(have, avail, shapes) - 1)
+    keiten = {"ryuukyoku": {"tiles_from_tenpai": away} | (
+        {"cuts": [cut_tile("cut", t) for t, _ in discards(
+            have, avail, shapes, doras, called, lone_reds, to_tenpai)[:5]]} if n == 14 else
+        {"draws_that_help": " ".join(name(t) for t in draws(have, avail, shapes, to_tenpai))}
+        if away else {}) | {"note": "Any tenpai shape counts here, even with no yaku or a dead "
+                            "wait, so calling for it is fine. Riichi would cost 1000."}}
     if near == 99:
-        return base_note | {"routes": [], "note": "No yaku is possible with these calls."}
+        return base_note | keiten | {"routes": [], "note": "No yaku is possible with these "
+                                     "calls, so aim for tenpai at ryuukyoku."}
     if near == 0 and not is_open:
         return base_note | {"already_complete": True, "score": example(
             have, avail, next(r for r in basics if distance(have, avail, r) == 0),
@@ -679,7 +706,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
     if falls_short:
         goals = rank(must_pass=False)
     if not goals or not goals[0][0]:
-        return base_note | {"fastest_finish_any_value": fastest, "routes": [], "note":
+        return base_note | keiten | {"fastest_finish_any_value": fastest, "routes": [], "note":
                             "No route was reached in the simulation. Try more draws_left."}
 
     shortlist = [g for g in goals if g[0] > goals[0][0] / 50][:40]
@@ -733,6 +760,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
                             for t, g in discards(have, avail, route, doras, called,
                                                  lone_reds)[:3]]
         out["routes"].append(item | {"example_finish": ex})
+    out |= keiten
     if is_open:
         hand_type = "Open hand, so no riichi. Open tanyao (kuitan) counts"
         extra = ("Doesn't check kuikae, so a cut right after a call may not be allowed. "

@@ -12,7 +12,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from hand import plan
-from points import hands, options, settle  # noqa: F401 (tests use hands, settle)
+from points import at_draw, hands, options, settle  # noqa: F401 (tests use hands, settle)
 
 mcp = MCPServer("riichi-gyakuten")
 
@@ -67,12 +67,16 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               scores: list[int] | None = None, me: int = 0, rival: int = 1,
               dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
               visible: str = "", draws_left: int = 12,
-              melds: str | None = None, red_fives: bool = True) -> dict:
+              melds: str | None = None, red_fives: bool = True,
+              last_hand: bool = False) -> dict:
     """Plan a riichi hand: which yaku to aim for, what to draw, what to cut.
 
     Pass scores to recommend hands big enough to move me past the rival. If none is
     within reach, a note says so and the routes are the best hands that fall short.
     Report what this returns; never work out points, waits or tile counts yourself.
+
+    Also returns "ryuukyoku": how far I am from tenpai with any shape (keiten) and,
+    with scores, what an exhaustive draw pays and whether that passes the rival.
 
     hand: the tiles still in my hand, like "123m779p1z2z3z368s7z": 13 (before
       drawing) or 14 (after), and 3 fewer for each set in melds.
@@ -94,7 +98,11 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
       false only if the user says there are none (aka-nashi), and write 5, not 0.
       In suggested cuts, 0p is the red five and 5p a plain one; "keep" names a red
       five to hold on to.
+    last_hand: true in the final hand of the game (all last, usually South 4).
+      Needs scores.
     """
+    if last_hand and scores is None:
+        raise ValueError("last_hand needs scores, me, rival, and dealer")
     judge = None
     seat = "ESWN".find(seat_wind.upper() or "S")
     if scores is not None:
@@ -114,9 +122,12 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
     rnd = "ESWN".find(round_wind.upper() or "?")
     if seat < 0 or rnd < 0:
         raise ValueError("winds are E, S, W or N")
-    return plan(hand, dora, dora_indicator, rnd, seat, visible, judge,
-                can_riichi=scores is None or scores[me] >= 1000,
-                draws_left=draws_left, melds=melds or "", red_fives=red_fives)
+    result = plan(hand, dora, dora_indicator, rnd, seat, visible, judge,
+                  can_riichi=scores is None or scores[me] >= 1000,
+                  draws_left=draws_left, melds=melds or "", red_fives=red_fives)
+    if scores is not None and "ryuukyoku" in result:
+        result["ryuukyoku"] |= at_draw(scores, me, rival, dealer, last_hand)
+    return result
 
 
 if __name__ == "__main__":

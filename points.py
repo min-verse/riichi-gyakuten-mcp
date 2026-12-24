@@ -45,6 +45,41 @@ def settle(scores, me, dealer, honba, sticks, base, loser=None):
     return out
 
 
+def settle_draw(scores, tenpai):
+    """Scores after ryuukyoku, given the positions of the tenpai players."""
+    if len(tenpai) in (0, 4):
+        return list(scores)
+    return [s + (3000 // len(tenpai) if p in tenpai else -3000 // (4 - len(tenpai)))
+            for p, s in enumerate(scores)]
+
+
+def at_draw(scores, me, rival, dealer, last_hand):
+    """What ryuukyoku does to me and the rival, and whether play goes on.
+
+    The dealer keeps the deal when tenpai, with or without a yaku.
+    """
+    others = [p for p in range(4) if p not in (me, rival)]
+    outcomes = []
+    for i_am in ("tenpai", "noten"):
+        for rival_is in ("noten", "tenpai"):
+            by_count = {}
+            for k in range(3):
+                tenpai = others[:k] + [me] * (i_am == "tenpai") + [rival] * (rival_is == "tenpai")
+                end = settle_draw(scores, tenpai)
+                by_count[str(len(tenpai))] = {"me": end[me] - scores[me],
+                                              "rival": end[rival] - scores[rival],
+                                              "passes_rival": end[me] > end[rival]}
+            outcomes.append({"i_am": i_am, "rival_is": rival_is, "by_tenpai_players": by_count})
+    if me == dealer:
+        after = {"if_i_am_tenpai": "I stay dealer and play another hand.",
+                 "if_i_am_noten": "The game ends." if last_hand else "I lose the deal."}
+    else:
+        who = "rival (the dealer)" if rival == dealer else "dealer"
+        after = {"either_way": f"If the {who} is tenpai, there is another hand with the same "
+                 "dealer. If not, " + ("the game ends." if last_hand else "the deal moves on.")}
+    return {"what_happens_next": after, "points": outcomes}
+
+
 def options(scores, me, rival, dealer, honba, sticks, loser):
     """Smallest qualifying fu for each han, stopping at the first limit hand."""
     found, seen = [], set()

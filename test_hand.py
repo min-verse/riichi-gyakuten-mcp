@@ -3,7 +3,8 @@ import random
 import pytest
 from mahjong.shanten import Shanten
 
-from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, name, next_tile,
+from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, keiten_distance,
+                  name, next_tile,
                   least_fu, lock, open_han, parse, parse_melds, plan,
                   routes, score, show)
 from server import plan_hand
@@ -493,3 +494,47 @@ def test_kan_routes_are_worth_what_they_guarantee(riichi):
             if "4x" in label:
                 checked.add("4x")
     assert "4x" in checked and len(checked) > 15
+
+
+def test_keiten_distance_matches_independent_library():
+    """Tiles showing elsewhere stop draws, but never un-tenpai a finished shape."""
+    rng, lib = random.Random(14), Shanten()
+    for i in range(300):
+        c = deal(rng, 13 + i % 2)
+        shanten = lib.calculate_shanten(c)
+        assert keiten_distance(c, [4] * 34, [ANY, "pairs", "orphans"]) - 1 == shanten, show(c)
+        if shanten <= 0:
+            assert keiten_distance(c, c, [ANY, "pairs", "orphans"]) - 1 <= 0, show(c)
+
+
+@pytest.mark.parametrize("melds, visible, distance_from_tenpai", [
+    ("", "1111s4444s", 0),          # both waits used up by others: still tenpai
+    ("[1111s]", "4444s", 0),        # I kanned one of my waits, but the other counts
+])
+def test_dead_waits_are_still_tenpai(melds, visible, distance_from_tenpai):
+    hand = "123456m11p23s" if melds else "123456789m11p23s"
+    r = plan_hand(hand, melds=melds, visible=visible)
+    assert r["ryuukyoku"]["tiles_from_tenpai"] == distance_from_tenpai
+    assert r["fastest_finish_any_value"]["tiles_needed"] > 1
+
+
+def test_waiting_only_on_my_own_kan_is_not_tenpai():
+    sets = parse_melds("[3333m]")[0]
+    have = parse("12456m789p11s333m")[0]                    # 12m can only want 3m
+    shape, avail = lock(ANY, sets), [4 - (t == 2) for t in range(34)]
+    assert keiten_distance(have, avail, [shape], kans=[2]) > 1
+
+
+def test_no_yaku_possible_points_to_keiten():
+    # Three unrelated runs rule out everything but yakuhai, and those honors are gone
+    r = plan_hand("23m46s", melds="123m 456p 678s", visible="222z333z555z666z777z",
+                  seat_wind="W")
+    assert r["routes"] == [] and "aim for tenpai" in r["note"]
+    assert r["ryuukyoku"]["tiles_from_tenpai"] == 1
+    assert {"1m", "4m", "5s"} <= set(r["ryuukyoku"]["draws_that_help"].split())
+
+
+def test_keiten_cut_keeps_the_shape():
+    r = plan_hand("234m567p23478s55p1z")
+    assert r["ryuukyoku"]["tiles_from_tenpai"] == 0
+    assert {"cut": "1z"} in r["ryuukyoku"]["cuts"]

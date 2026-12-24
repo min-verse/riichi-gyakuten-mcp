@@ -34,7 +34,7 @@ The model calls `plan_hand` with:
  "scores": [33000, 25000, 22000, 20000], "me": 1, "rival": 0, "dealer": 3}
 ```
 
-Real output, trimmed to the first three cuts, the first three draws, and the top route:
+Real output, trimmed to the first three cuts, the first three draws, and the top route, without the `ryuukyoku` part (see below):
 
 ```json
 {
@@ -77,11 +77,16 @@ Real output, trimmed to the first three cuts, the first three draws, and the top
 
 In plain words: a chanta hand with riichi passes first place by tsumo or by ron off them, but not by ron off anyone else. It is a long shot from this starting hand.
 
+### Being tenpai at a draw (keiten)
+
+`plan_hand` also returns a `ryuukyoku` part: how many tiles you are from tenpai with any shape, what each split of the noten payments does to you and your rival, and whether there is another hand. Set `last_hand` to true in the final hand of the game.
+
 ## Rules assumed
 
 - Four players.
 - Open tanyao (kuitan) is allowed.
 - One red five per suit (aka-ari). For games without them (aka-nashi), set `red_fives` to false.
+- The dealer keeps the deal when tenpai at an exhaustive draw, and tenpai with no yaku (keiten) counts.
 - No kiriage mangan.
 - 13 or more han counts as a yakuman.
 - Passing a rival means strictly more points, because rulesets break ties differently.
@@ -95,6 +100,6 @@ In plain words: a chanta hand with riichi passes first place by tsumo or by ron 
 - **Chances are not predictions.** They assume perfect foresight, so use them only to compare choices. Small gaps are noise.
 - **No defense.** It ignores danger from opponents and does not check furiten.
 - **One rival at a time.** It does not work out your final placement against all three players.
-- **No end-of-game strategy.** It does not consider staying dealer, or being tenpai at an exhaustive draw.
+- **Ryuukyoku.** It does not estimate how likely you or anyone else is to be tenpai. It ignores leftover riichi sticks, nagashi mangan, negative scores ending the game, and extra rounds when nobody has 30,000.
 - **Riichi is assumed** when you pass no scores or have at least 1,000 points. Ippatsu and ura dora are never counted.
 - **Speed.** A hand that is far from complete can take several seconds.
