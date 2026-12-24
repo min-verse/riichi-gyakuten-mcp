@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 from mcp import Client
@@ -42,4 +43,22 @@ def test_over_mcp():
                 scores=[33000, 25000, 22000, 20000], me=1, rival=0, dealer=3))
             assert not r.is_error
             print(r.structured_content)
+    asyncio.run(go())
+
+
+def test_melds_over_mcp():
+    async def go():
+        async with Client(mcp) as c:
+            tool = next(t for t in (await c.list_tools()).tools if t.name == "plan_hand")
+            assert "melds:" in tool.description
+            r = await c.call_tool("plan_hand", dict(hand="234m567p2348s", melds="777z"))
+            assert not r.is_error
+            plan = json.loads(r.content[0].text)
+            assert plan["melds"] == ["777z"] and plan["assumes"].startswith("Open hand")
+            assert plan["routes"][0]["aim_for"] == "yakuhai Red"
+            assert plan["routes"][0]["guaranteed"] == "at least 1 han"
+            closed = await c.call_tool("plan_hand", dict(hand="234m567p2348s777z"))
+            assert json.loads(closed.content[0].text)["assumes"].startswith("Closed hand")
+            bad = await c.call_tool("plan_hand", dict(hand="234m567p2348s", melds="135m"))
+            assert bad.is_error and "neither a pon" in bad.content[0].text
     asyncio.run(go())

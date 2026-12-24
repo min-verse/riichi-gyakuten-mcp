@@ -80,13 +80,16 @@ In plain words: a chanta hand with riichi passes first place by tsumo or by ron 
 ## Rules assumed
 
 - Four players.
+- Open tanyao (kuitan) is allowed.
 - No kiriage mangan.
 - 13 or more han counts as a yakuman.
 - Passing a rival means strictly more points, because rulesets break ties differently.
 
 ## Limits
 
-- **Closed hands only.** There is no way to tell it about a pon, chi, or kan you have called.
+- **Called hands are partly supported.** Pass pon and chi in `melds`, such as `"777z 234s"`. Kan is not supported yet, and it does not advise whether to call.
+- **Kuikae is not checked.** Swap-calling is not allowed, but the tool does not know which tile you just called, so a suggested cut right after a call may be illegal.
+- **No pao.** Responsibility payments for a yakuman are not counted.
 - **Chances are not predictions.** They assume perfect foresight, so use them only to compare choices. Small gaps are noise.
 - **No defense.** It ignores danger from opponents and does not check furiten.
 - **One rival at a time.** It does not work out your final placement against all three players.

@@ -48,7 +48,8 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               round_wind: str = "S", seat_wind: str = "",
               scores: list[int] | None = None, me: int = 0, rival: int = 1,
               dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
-              visible: str = "", draws_left: int = 12, melds: str | None = None) -> dict:
+              visible: str = "", draws_left: int = 12,
+              melds: str | None = None) -> dict:
     """Plan a riichi hand: which yaku to aim for, what to draw, what to cut.
 
     Pass scores to only recommend hands big enough to move me past the rival.
@@ -64,7 +65,8 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
     scores: four scores in turn order; me, rival, dealer are positions 0-3 in it.
     melds: sets I have already called (pon or chi), space-separated, like
       "777z 234s". Leave it out if I have called nothing. Kan is not supported.
-      Called tiles are locked and do not go in hand.
+      Called tiles are locked and do not go in hand. An open hand can't riichi, so
+      every route returned has another yaku.
     visible: tiles seen in discards and other players' calls. My hand, my melds,
       and the indicator are already counted.
     draws_left: my remaining draws this round (0-18).

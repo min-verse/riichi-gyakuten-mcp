@@ -3,7 +3,7 @@ import random
 import pytest
 from mahjong.shanten import Shanten
 
-from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, examples, name, next_tile,
+from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, name, next_tile,
                   lock, open_han, parse, parse_melds, plan,
                   routes, score, show)
 from server import plan_hand
@@ -239,10 +239,7 @@ def test_every_open_route_is_worth_what_it_guarantees():
             ex = example(have, avail, route, [d], set(), [INDICATOR_FOR[d]], 1, 2, False,
                          sets, called=[3 * (t == first) if kind == "pon" else
                                        int(first <= t < first + 3) for t in range(34)])
-            if ex is None:          # score() can't yet read four 5s with no red one
-                assert any(t[f] == 4 for t in examples(have, avail, route, [d])
-                           for f in (4, 13, 22)), label
-                continue
+            assert ex, label                        # every surviving route can win open
             worth = ex["worth_by_ron"]
             assert worth == "yakuman" or int(worth.split()[0]) >= han, (label, ex)
             checked.add(label.split(" + ")[0])
@@ -262,3 +259,12 @@ def test_complete_shape_without_yaku_is_not_a_win():
     assert not r.get("already_complete")
     assert "7p" in [c["tile"] for c in r["best_cuts"]]
     assert plan_hand("234m567p23488s", melds="777z")["already_complete"]
+
+
+@pytest.mark.parametrize("melds", ["", "555p"])
+def test_all_four_fives_includes_the_red_one(melds):
+    have, sets = parse("234m345555p23488s")[0], parse_melds(melds)[0]
+    args = (have, 1, False)                                 # ron on 2m
+    unmarked = score(*args, set(), [], 1, 2, not melds, sets)
+    assert unmarked and unmarked == score(*args, {1}, [], 1, 2, not melds, sets)
+    assert any("Aka Dora" in y for y in unmarked["yaku"])

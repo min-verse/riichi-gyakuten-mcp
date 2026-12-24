@@ -332,6 +332,9 @@ def open_han(label, han, pinfu):
 
 # ---------- scoring ----------
 def score(target, win, tsumo, reds, indicators, rnd, seat, riichi, called_sets=()):
+    # a suit has one red five, so holding all four fives means holding it
+    reds = reds | {t // 9 for t in (4, 13, 22) if target[t] == 4}
+
     def tid(t, k):                                  # library ids; copy 0 of a five is red
         if t < 27 and t % 9 == 4:
             k = k if t // 9 in reds else k + 1
@@ -624,10 +627,16 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
                              "draws": " ".join(name(k) for k in g)}
                             for t, g in discards(have, avail, route, doras, called)[:3]]
         out["routes"].append(item | {"example_finish": ex})
-    out["assumes"] = ("Closed hand, " + ("riichi declared" if can_riichi
-                      else "no riichi (under 1000 points)")
-                      + f", no ippatsu or ura dora, {draws_left} draws left. Chances assume "
+    if called_sets:
+        hand_type = "Open hand, so no riichi. Open tanyao (kuitan) counts"
+        extra = ("Doesn't check kuikae, so a cut right after a call may not be allowed. "
+                 if n == 14 else "")
+    else:
+        hand_type = "Closed hand, " + ("riichi declared" if can_riichi
+                                       else "no riichi (under 1000 points)")
+        hand_type += ", no ippatsu or ura dora"
+        extra = "Pinfu needs a two-sided wait. "
+    out["assumes"] = (f"{hand_type}, {draws_left} draws left. Chances assume "
                       "perfect foresight, so use them to compare, not predict; gaps under "
-                      "about 5 points are noise. Pinfu needs a "
-                      "two-sided wait. Ignores danger from opponents.")
+                      f"about 5 points are noise. {extra}Ignores danger from opponents.")
     return out
