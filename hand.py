@@ -294,6 +294,21 @@ def routes(value_tiles, dora, double_wind=None):
     return out
 
 
+def lock(route, called_sets):
+    """The same route, but it must contain my called sets. None if it can't."""
+    if not called_sets:
+        return route
+    if isinstance(route, str):                      # seven pairs and orphans need a closed hand
+        return None
+    out = list(route)
+    for s in range(4):                              # one filter per suit, so twins count twice
+        sets = tuple(("t" if kind == "pon" else "r", first % 9)
+                     for kind, first in called_sets if first // 9 == s)
+        if sets:
+            out[s] += (("has", sets),)
+    return tuple(out)
+
+
 # ---------- scoring ----------
 def score(target, win, tsumo, reds, indicators, rnd, seat, riichi):
     def tid(t, k):                                  # library ids; copy 0 of a five is red
@@ -318,11 +333,11 @@ def score(target, win, tsumo, reds, indicators, rnd, seat, riichi):
             "base": base_points(res.han, res.fu, yakuman), "yaku": [str(y) for y in res.yaku]}
 
 
-def example(have, avail, route, dora, *ctx, pinfu=False):
+def example(have, avail, route, dora, *ctx, pinfu=False, called=(0,) * 34):
     """One nearest finished hand with its real score."""
     for target in examples(have, avail, route, dora):
         wins = [t for t in range(34) if target[t] > have[t]] or \
-               [t for t in range(34) if target[t]]
+               [t for t in range(34) if target[t] > called[t]]
         got = [x for w in wins if (x := score(target, w, False, *ctx))]
         if got:
             pick = max if pinfu else min                # pinfu: show the two-sided wait
@@ -406,11 +421,11 @@ def draws(have, avail, route):
     return got
 
 
-def discards(have, avail, route, dora):
-    """Cuts that keep the route closest, widest draw first."""
+def discards(have, avail, route, dora, called=(0,) * 34):
+    """Cuts that keep the route closest, widest draw first. Called tiles stay."""
     opts = []
     for t in range(34):
-        if have[t]:
+        if have[t] > called[t]:
             have[t] -= 1
             opts.append((distance(have, avail, route), t))
             have[t] += 1
@@ -434,7 +449,7 @@ WIN_SHARE = {"ron_from_anyone_else": .4, "ron_from_rival": .2, "tsumo": .4}
 
 def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
          draws_left=12, top=5, melds=""):
-    have, reds = parse(hand)
+    have, reds = parse(hand)            # concealed tiles; called ones are added below
     n = sum(have)
     called_sets, called_reds = parse_melds(melds)
     locked = 3 * len(called_sets)
@@ -462,17 +477,29 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
                              "and indicator")
     base_note = {"hand": show(have), "dora": [name(t) for t in doras],
                  "seat_wind": HONORS[seat], "round_wind": HONORS[rnd]}
+    if called_sets:
+        base_note["melds"] = [show([3 * (t == first) if kind == "pon" else
+                                    int(first <= t < first + 3) for t in range(34)])
+                              for kind, first in called_sets]
+    # From here on, have is the whole hand, so n is 13 or 14 again.
+    have = [h + c for h, c in zip(have, called)]
+    n += locked
+    reds = reds | called_reds
     ctx = (reds, indicators, rnd, seat, can_riichi)
-    near = min(distance(have, avail, r) for r in (((),) * 4, "pairs", "orphans"))
+    basics = [r for r in (lock(x, called_sets) for x in (((),) * 4, "pairs", "orphans")) if r]
+    near = min(distance(have, avail, r) for r in basics)
     if near == 0:
         return base_note | {"already_complete": True, "score": example(
-            have, avail, next(r for r in (((),) * 4, "pairs", "orphans")
-                              if distance(have, avail, r) == 0), doras, *ctx)}
+            have, avail, next(r for r in basics if distance(have, avail, r) == 0),
+            doras, *ctx, called=called)}
 
     values = sorted({4, 5, 6, rnd, seat})
     future = Future(have, avail, draws_left)
     goals = []
     for label, route, yaku_han, pinfu in routes(values, doras, rnd if rnd == seat else None):
+        route = lock(route, called_sets)
+        if route is None:
+            continue
         han = yaku_han + can_riichi
         if not yaku_han and not can_riichi or label.startswith("any hand +") and not can_riichi:
             continue
@@ -505,7 +532,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         return float(out.mean())
 
     now = index(future)
-    cuts = sorted(((index(future, t, -1), -doras.count(t), t) for t in range(34) if have[t]),
+    cuts = sorted(((index(future, t, -1), -doras.count(t), t) for t in range(34) if have[t] > called[t]),
                   key=lambda x: (-x[0], -x[1], x[2]))
     out = base_note | {"best_cuts" if n == 14 else "first_to_let_go": [
         {"tile": name(t), "keeps_percent_of_chances": round(100 * v / now)}
@@ -517,17 +544,17 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         out["best_draws"] = [{"tile": name(t), "left": avail[t] - have[t],
                               "times_better": round(v / now, 1)} for v, t in adds[:8]]
     # Plain speed, ignoring value: shows what chasing the bigger hand costs.
-    speed = min((((),) * 4, "pairs", "orphans"), key=lambda r: distance(have, avail, r))
+    speed = min(basics, key=lambda r: distance(have, avail, r))
     out["fastest_finish_any_value"] = {"tiles_needed": near} | (
         {"draws": " ".join(name(t) for t in draws(have, avail, speed))} if n == 13 else
         {"cuts": [{"cut": name(t), "tiles_that_help": sum(g.values()),
                    "draws": " ".join(name(k) for k in g)}
-                  for t, g in discards(have, avail, speed, doras)[:3]]})
+                  for t, g in discards(have, avail, speed, doras, called)[:3]]})
     out["routes"], shown = [], set()
     for _, _, label, route, chance, passes, pinfu, han in goals:
         if chance < .001 or len(shown) == top:
             break
-        ex = example(have, avail, route, doras, *ctx, pinfu=bool(pinfu))
+        ex = example(have, avail, route, doras, *ctx, pinfu=bool(pinfu), called=called)
         if not ex or ex["tiles"] in shown:
             continue
         shown.add(ex["tiles"])
@@ -542,7 +569,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         else:
             item["cuts"] = [{"cut": name(t), "tiles_that_help": sum(g.values()),
                              "draws": " ".join(name(k) for k in g)}
-                            for t, g in discards(have, avail, route, doras)[:3]]
+                            for t, g in discards(have, avail, route, doras, called)[:3]]
         out["routes"].append(item | {"example_finish": ex})
     out["assumes"] = ("Closed hand, " + ("riichi declared" if can_riichi
                       else "no riichi (under 1000 points)")

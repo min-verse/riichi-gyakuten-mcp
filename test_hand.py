@@ -4,7 +4,7 @@ import pytest
 from mahjong.shanten import Shanten
 
 from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, name, next_tile,
-                  parse, parse_melds, plan, routes, show)
+                  lock, parse, parse_melds, plan, routes, show)
 from server import plan_hand
 
 ANY = ((),) * 4
@@ -138,3 +138,54 @@ def test_bad_melds(bad, why):
 def test_melds_that_clash_with_the_hand(hand, melds, why):
     with pytest.raises(ValueError, match=why):
         plan_hand(hand, melds=melds)
+
+
+def test_locked_distance_matches_independent_library():
+    """The library reads a short hand as one whose other sets are already called."""
+    rng, lib = random.Random(10), Shanten()
+    for i in range(400):
+        k = 1 + i % 3
+        sets = [("pon", t) for t in rng.sample(range(34), k)] if i % 2 else \
+               [("chi", rng.randrange(3) * 9 + rng.randrange(7)) for _ in range(k)]
+        called = [0] * 34
+        for kind, first in sets:
+            for t in ((first,) * 3 if kind == "pon" else (first, first + 1, first + 2)):
+                called[t] += 1
+        if max(called) > 4:
+            continue
+        rest = [t for t in range(34) for _ in range(4 - called[t])]
+        hand = [0] * 34
+        for t in rng.sample(rest, 13 + i % 4 // 2 - 3 * k):
+            hand[t] += 1
+        have = [h + c for h, c in zip(hand, called)]
+        got = distance(have, [4] * 34, lock(ANY, sets))
+        assert got - 1 == lib.calculate_shanten_for_regular_hand(hand), (show(hand), sets)
+
+
+@pytest.mark.parametrize("hand, melds", [
+    ("234m567p2348s", "777z"), ("234m567p23489s", "777z"), ("567p23488s11z", "234m"),
+    ("22345s1z9m", "123m 123m"), ("1z9m", "111p 222p 333p 444p"),
+])
+def test_called_tiles_are_never_cut(hand, melds):
+    r = plan_hand(hand, melds=melds)
+    concealed = parse(hand)[0]
+    cuts = [c["tile"] for c in r.get("best_cuts", r.get("first_to_let_go"))]
+    fastest = r["fastest_finish_any_value"].get("cuts", [])
+    cuts += [c["cut"] for x in [{"cuts": fastest}, *r["routes"]] for c in x.get("cuts", [])]
+    assert cuts and all(concealed[parse(t)[0].index(1)] for t in cuts), cuts
+
+
+def test_melds_rule_out_routes():
+    sets = parse_melds("777z")[0]
+    have, avail = parse("234m567p2348s777z")[0], [4] * 34
+    left = {label for label, route, *_ in routes([4, 5, 6, 1], [])
+            if (r := lock(route, sets)) and distance(have, avail, r) < 99}
+    assert "yakuhai Red" in left
+    assert not left & {"tanyao", "pinfu", "chiitoitsu", "kokushi musou", "junchan"}
+
+
+def test_example_finish_keeps_the_called_set():
+    r = plan_hand("234m567p2348s", melds="777z")
+    assert r["melds"] == ["777z"] and r["routes"]
+    for route in r["routes"]:
+        assert parse(route["example_finish"]["tiles"])[0][33] == 3, route
