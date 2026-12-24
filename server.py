@@ -67,7 +67,7 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               scores: list[int] | None = None, me: int = 0, rival: int = 1,
               dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
               visible: str = "", draws_left: int = 12,
-              melds: str | None = None) -> dict:
+              melds: str | None = None, red_fives: bool = True) -> dict:
     """Plan a riichi hand: which yaku to aim for, what to draw, what to cut.
 
     Pass scores to only recommend hands big enough to move me past the rival.
@@ -88,6 +88,8 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
     visible: tiles seen in discards and other players' calls. My hand, my melds,
       and the indicator are already counted.
     draws_left: my remaining draws this round (0-18).
+    red_fives: whether the game has one red five per suit (aka-ari). Set it to
+      false only if the user says there are none (aka-nashi), and write 5, not 0.
     """
     judge = None
     seat = "ESWN".find(seat_wind.upper() or "S")
@@ -110,7 +112,7 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
         raise ValueError("winds are E, S, W or N")
     return plan(hand, dora, dora_indicator, rnd, seat, visible, judge,
                 can_riichi=scores is None or scores[me] >= 1000,
-                draws_left=draws_left, melds=melds or "")
+                draws_left=draws_left, melds=melds or "", red_fives=red_fives)
 
 
 if __name__ == "__main__":

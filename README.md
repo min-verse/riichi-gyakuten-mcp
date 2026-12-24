@@ -81,6 +81,7 @@ In plain words: a chanta hand with riichi passes first place by tsumo or by ron 
 
 - Four players.
 - Open tanyao (kuitan) is allowed.
+- One red five per suit (aka-ari). For games without them (aka-nashi), set `red_fives` to false.
 - No kiriage mangan.
 - 13 or more han counts as a yakuman.
 - Passing a rival means strictly more points, because rulesets break ties differently.

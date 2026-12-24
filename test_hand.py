@@ -268,3 +268,36 @@ def test_all_four_fives_includes_the_red_one(melds):
     unmarked = score(*args, set(), [], 1, 2, not melds, sets)
     assert unmarked and unmarked == score(*args, {1}, [], 1, 2, not melds, sets)
     assert any("Aka Dora" in y for y in unmarked["yaku"])
+
+
+@pytest.mark.parametrize("melds", ["", "555p"])
+def test_four_fives_without_red_fives(melds):
+    have, sets = parse("234m345555p23488s")[0], parse_melds(melds)[0]
+    args = (have, 1, False, set(), [], 1, 2, not melds, sets)
+    red, plain = score(*args), score(*args, red_fives=False)
+    assert plain["han"] == red["han"] - 1 and plain["fu"] == red["fu"]
+    assert not any("Aka" in y for y in plain["yaku"])
+
+
+def test_red_fives_option_reaches_the_score():
+    red, plain = (plan_hand("234m345555p23488s", red_fives=on)["score"] for on in (True, False))
+    assert any("Aka" in y for y in red["yaku"]) and not any("Aka" in y for y in plain["yaku"])
+
+
+@pytest.mark.parametrize("bad", [
+    dict(hand="234m067p23478s55p1z"), dict(hand="234m567p2348s", melds="406p"),
+    dict(hand="234m567p23478s55p1z", dora="0s"),
+    dict(hand="234m567p23478s55p1z", dora_indicator="0s"),
+    dict(hand="234m567p23478s55p1z", visible="0m"),
+])
+def test_zero_is_rejected_without_red_fives(bad):
+    with pytest.raises(ValueError, match="write it as 5"):
+        plan_hand(**bad, red_fives=False)
+
+
+def test_red_fives_option_changes_nothing_else():
+    """With no five in sight, turning red fives off only changes the note."""
+    on, off = (plan_hand("123m789p1123s99s1z", red_fives=x) for x in (True, False))
+    assert off.pop("assumes") == on.pop("assumes") + " No red fives."
+    on.pop("routes"), off.pop("routes")     # example finishes may add a four-of-a-five
+    assert on == off

@@ -331,9 +331,12 @@ def open_han(label, han, pinfu):
 
 
 # ---------- scoring ----------
-def score(target, win, tsumo, reds, indicators, rnd, seat, riichi, called_sets=()):
-    # a suit has one red five, so holding all four fives means holding it
-    reds = reds | {t // 9 for t in (4, 13, 22) if target[t] == 4}
+def score(target, win, tsumo, reds, indicators, rnd, seat, riichi, called_sets=(),
+          red_fives=True):
+    if red_fives:       # a suit has one red five, so holding all four fives means holding it
+        reds = reds | {t // 9 for t in (4, 13, 22) if target[t] == 4}
+    else:               # copy 0 is an ordinary five, so any suit may use it
+        reds = {0, 1, 2}
 
     def tid(t, k):                                  # library ids; copy 0 of a five is red
         if t < 27 and t % 9 == 4:
@@ -354,7 +357,8 @@ def score(target, win, tsumo, reds, indicators, rnd, seat, riichi, called_sets=(
     win_id = max(i for i in ids if i // 4 == win and i not in used)
     cfg = HandConfig(is_tsumo=tsumo, is_riichi=riichi, player_wind=EAST + seat,
                      round_wind=EAST + rnd,
-                     options=OptionalRules(has_open_tanyao=True, has_aka_dora=True, kiriage=False,
+                     options=OptionalRules(has_open_tanyao=True, has_aka_dora=red_fives,
+                                           kiriage=False,
                                            has_double_yakuman=False))
     res = HandCalculator().estimate_hand_value(
         ids, win_id, melds=melds, dora_indicators=[i * 4 + 1 for i in indicators], config=cfg)
@@ -483,7 +487,9 @@ WIN_SHARE = {"ron_from_anyone_else": .4, "ron_from_rival": .2, "tsumo": .4}
 
 
 def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
-         draws_left=12, top=5, melds=""):
+         draws_left=12, top=5, melds="", red_fives=True):
+    if not red_fives and "0" in hand + melds + dora + indicator + visible:
+        raise ValueError("0 means a red five, but red_fives is off; write it as 5")
     have, reds = parse(hand)            # concealed tiles; called ones are added below
     n = sum(have)
     called_sets, called_reds = parse_melds(melds)
@@ -521,7 +527,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
     n += locked
     reds = reds | called_reds
     can_riichi = can_riichi and not called_sets
-    ctx = (reds, indicators, rnd, seat, can_riichi, called_sets)
+    ctx = (reds, indicators, rnd, seat, can_riichi, called_sets, red_fives)
     values = sorted({4, 5, 6, rnd, seat})
     double_wind = rnd if rnd == seat else None
     basics = [((),) * 4, "pairs", "orphans"]
@@ -638,5 +644,6 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         extra = "Pinfu needs a two-sided wait. "
     out["assumes"] = (f"{hand_type}, {draws_left} draws left. Chances assume "
                       "perfect foresight, so use them to compare, not predict; gaps under "
-                      f"about 5 points are noise. {extra}Ignores danger from opponents.")
+                      f"about 5 points are noise. {extra}Ignores danger from opponents."
+                      + ("" if red_fives else " No red fives."))
     return out
