@@ -13,6 +13,7 @@ import numpy as np
 from mahjong.constants import EAST
 from mahjong.hand_calculating.hand import HandCalculator
 from mahjong.hand_calculating.hand_config import HandConfig, OptionalRules
+from mahjong.meld import Meld
 
 from points import base_points
 
@@ -180,7 +181,12 @@ def cut(c):
 
 
 def distance(have, avail, route):
-    """Tiles still needed to finish this route (99 = impossible)."""
+    """Tiles still needed to finish this route (99 = impossible).
+
+    A list of routes means whichever of them is closest.
+    """
+    if isinstance(route, list):
+        return min((distance(have, avail, r) for r in route), default=99)
     if route == "pairs":
         got = sorted((min(h, 2) if a >= 2 else -99 for h, a in zip(have, avail)))[-7:]
         return min(99, 14 - sum(got))
@@ -309,8 +315,23 @@ def lock(route, called_sets):
     return tuple(out)
 
 
+# Yaku that are worth 1 han less once a set is called.
+CHEAPER_OPEN = ("honitsu", "chinitsu", "ittsu", "sanshoku", "chanta", "junchan")
+
+
+def open_han(label, han, pinfu):
+    """What a route guarantees after a call. None if it can no longer win.
+
+    No pinfu or iipeikou, and dora alone ("any hand") is not a yaku. Seven pairs
+    and orphans are already removed by lock().
+    """
+    if pinfu or "iipeikou" in label or label.startswith("any hand"):
+        return None
+    return han - sum(part.startswith(CHEAPER_OPEN) for part in label.split(" + "))
+
+
 # ---------- scoring ----------
-def score(target, win, tsumo, reds, indicators, rnd, seat, riichi):
+def score(target, win, tsumo, reds, indicators, rnd, seat, riichi, called_sets=()):
     def tid(t, k):                                  # library ids; copy 0 of a five is red
         if t < 27 and t % 9 == 4:
             k = k if t // 9 in reds else k + 1
@@ -319,13 +340,21 @@ def score(target, win, tsumo, reds, indicators, rnd, seat, riichi):
            if not (t < 27 and t % 9 == 4 and t // 9 not in reds and k == 3)]
     if len(ids) != 14:
         return None
-    win_id = max(i for i in ids if i // 4 == win)  # a non-red copy where possible
+    melds, used = [], set()
+    for kind, first in called_sets:
+        tiles = []
+        for t in ((first,) * 3 if kind == "pon" else (first, first + 1, first + 2)):
+            tiles.append(min(i for i in ids if i // 4 == t and i not in used))
+            used.add(tiles[-1])
+        melds.append(Meld(Meld.PON if kind == "pon" else Meld.CHI, tiles=tiles, opened=True))
+    # a concealed copy, and not the red one where possible
+    win_id = max(i for i in ids if i // 4 == win and i not in used)
     cfg = HandConfig(is_tsumo=tsumo, is_riichi=riichi, player_wind=EAST + seat,
                      round_wind=EAST + rnd,
-                     options=OptionalRules(has_aka_dora=True, kiriage=False,
+                     options=OptionalRules(has_open_tanyao=True, has_aka_dora=True, kiriage=False,
                                            has_double_yakuman=False))
     res = HandCalculator().estimate_hand_value(
-        ids, win_id, dora_indicators=[i * 4 + 1 for i in indicators], config=cfg)
+        ids, win_id, melds=melds, dora_indicators=[i * 4 + 1 for i in indicators], config=cfg)
     if res.error:
         return None
     yakuman = any(y.is_yakuman for y in res.yaku)
@@ -341,10 +370,13 @@ def example(have, avail, route, dora, *ctx, pinfu=False, called=(0,) * 34):
         got = [x for w in wins if (x := score(target, w, False, *ctx))]
         if got:
             pick = max if pinfu else min                # pinfu: show the two-sided wait
-            low = pick(got, key=lambda x: (x["base"], x["han"]))
-            return {"tiles": show(target), "yaku": low["yaku"], "worth_by_ron":
-                    "yakuman" if low["yakuman"] else f"{low['han']} han {low['fu']} fu"}
+            return describe(target, pick(got, key=lambda x: (x["base"], x["han"])))
     return None
+
+
+def describe(target, scored):
+    return {"tiles": show(target), "yaku": scored["yaku"], "worth_by_ron":
+            "yakuman" if scored["yakuman"] else f"{scored['han']} han {scored['fu']} fu"}
 
 
 # ---------- simulation ----------
@@ -485,29 +517,49 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
     have = [h + c for h, c in zip(have, called)]
     n += locked
     reds = reds | called_reds
-    ctx = (reds, indicators, rnd, seat, can_riichi)
-    basics = [r for r in (lock(x, called_sets) for x in (((),) * 4, "pairs", "orphans")) if r]
+    can_riichi = can_riichi and not called_sets
+    ctx = (reds, indicators, rnd, seat, can_riichi, called_sets)
+    values = sorted({4, 5, 6, rnd, seat})
+    double_wind = rnd if rnd == seat else None
+    basics = [((),) * 4, "pairs", "orphans"]
+    if called_sets:
+        shape = lock(basics[0], called_sets)
+        if distance(have, avail, shape) == 0:       # complete, but is there a yaku?
+            won = [x for t in range(34) if have[t] > called[t]
+                   if (x := score(have, t, False, *ctx))]
+            if won:
+                low = min(won, key=lambda x: (x["base"], x["han"]))
+                return base_note | {"already_complete": True, "score": describe(have, low)}
+        # "any four sets and a pair" can't win once open, so only count real yaku
+        basics = [r for label, route, han, pinfu in routes(values, [], double_wind)
+                  if open_han(label, han, pinfu) and (r := lock(route, called_sets))]
     near = min(distance(have, avail, r) for r in basics)
-    if near == 0:
+    if near == 99:
+        return base_note | {"routes": [], "note": "No yaku is possible with these calls."}
+    if near == 0 and not called_sets:
         return base_note | {"already_complete": True, "score": example(
             have, avail, next(r for r in basics if distance(have, avail, r) == 0),
-            doras, *ctx, called=called)}
+            doras, *ctx)}
 
-    values = sorted({4, 5, 6, rnd, seat})
     future = Future(have, avail, draws_left)
     goals = []
-    for label, route, yaku_han, pinfu in routes(values, doras, rnd if rnd == seat else None):
+    for label, route, yaku_han, pinfu in routes(values, doras, double_wind):
         route = lock(route, called_sets)
-        if route is None:
+        if called_sets:
+            yaku_han = open_han(label, yaku_han, pinfu)
+        if route is None or yaku_han is None:
             continue
         han = yaku_han + can_riichi
         if not yaku_han and not can_riichi or label.startswith("any hand +") and not can_riichi:
             continue
         # least fu a closed hand of this kind can have
-        ron_fu, tsumo_fu = (25, 25) if route == "pairs" else (30, 20) if pinfu else (40, 30)
+        if called_sets:
+            ron_fu = tsumo_fu = 30
+        else:
+            ron_fu, tsumo_fu = (25, 25) if route == "pairs" else (30, 20) if pinfu else (40, 30)
         yakuman = yaku_han >= 13
         ron = base_points(han, ron_fu, yakuman)
-        tsumo = base_points(han + 1, tsumo_fu, yakuman)     # closed tsumo adds 1 han
+        tsumo = base_points(han + (not called_sets), tsumo_fu, yakuman)  # closed tsumo: +1 han
         passes = {h: judge(tsumo if h == "tsumo" else ron, h) for h in HOWS} if judge else None
         weight = sum(WIN_SHARE[h] for h in HOWS if passes[h]) if judge else ron / 2000
         if not weight:
@@ -544,7 +596,8 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         out["best_draws"] = [{"tile": name(t), "left": avail[t] - have[t],
                               "times_better": round(v / now, 1)} for v, t in adds[:8]]
     # Plain speed, ignoring value: shows what chasing the bigger hand costs.
-    speed = min(basics, key=lambda r: distance(have, avail, r))
+    speed = [r for r in basics if distance(have, avail, r) <= near + 1] if called_sets \
+        else min(basics, key=lambda r: distance(have, avail, r))
     out["fastest_finish_any_value"] = {"tiles_needed": near} | (
         {"draws": " ".join(name(t) for t in draws(have, avail, speed))} if n == 13 else
         {"cuts": [{"cut": name(t), "tiles_that_help": sum(g.values()),

@@ -3,8 +3,9 @@ import random
 import pytest
 from mahjong.shanten import Shanten
 
-from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, name, next_tile,
-                  lock, parse, parse_melds, plan, routes, show)
+from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, examples, name, next_tile,
+                  lock, open_han, parse, parse_melds, plan,
+                  routes, score, show)
 from server import plan_hand
 
 ANY = ((),) * 4
@@ -189,3 +190,75 @@ def test_example_finish_keeps_the_called_set():
     assert r["melds"] == ["777z"] and r["routes"]
     for route in r["routes"]:
         assert parse(route["example_finish"]["tiles"])[0][33] == 3, route
+
+
+# South round, West seat, not the dealer. Expected values are from the build plan's table.
+@pytest.mark.parametrize("hand, melds, tsumo, win, dora, expected", [
+    ("234m567p234s88s777z", "", False, "4s", "", (1, 40)),
+    ("234m567p234s88s777z", "777z", False, "4s", "", (1, 30)),
+    ("234m567p234s666s88s", "567p", False, "4s", "", (1, 30)),
+    ("234m567p234s666s88s", "567p", True, "4s", "", (1, 30)),
+    ("234m234p234s678s55p", "", False, "8s", "", (4, 30)),
+    ("234m234p234s678s55p", "234m", False, "8s", "", (2, 30)),
+    ("123s456s99s111s444z", "", False, "6s", "", (3, 50)),
+    ("123s456s99s111s444z", "444z", False, "6s", "", (2, 40)),
+])
+def test_scores(hand, melds, tsumo, win, dora, expected):
+    indicators = [parse(dora)[0].index(1)] if dora else []
+    got = score(parse(hand)[0], parse(win)[0].index(1), tsumo, set(), indicators, 1, 2,
+                False, parse_melds(melds)[0])
+    assert (got and (got["han"], got["fu"])) == expected, got
+
+
+def test_dora_alone_cannot_win_open():
+    have, sets = parse("123m222p77p678s999s")[0], parse_melds("678s")[0]
+    concealed = parse("123m222p77p999s")[0]
+    for win in (t for t in range(34) if concealed[t]):      # any tile I could ron on
+        assert score(have, win, False, set(), [9], 1, 2, False, sets) is None, win
+
+
+def test_every_open_route_is_worth_what_it_guarantees():
+    rng, checked = random.Random(11), set()
+    for i in range(40):
+        kind, first = ("pon", rng.randrange(34)) if i % 2 else \
+                      ("chi", rng.randrange(3) * 9 + rng.randrange(7))
+        sets = [(kind, first)]
+        have = [0] * 34
+        for t in ((first,) * 3 if kind == "pon" else (first, first + 1, first + 2)):
+            have[t] += 1
+        for t in rng.sample([t for t in range(34) for _ in range(4 - have[t])], 10):
+            have[t] += 1
+        d = rng.randrange(34)
+        if have[INDICATOR_FOR[d]] == 4:
+            continue
+        avail = [4 - (t == INDICATOR_FOR[d]) for t in range(34)]
+        for label, route, han, pinfu in routes([4, 5, 6, 1, 2], [d]):
+            han, route = open_han(label, han, pinfu), lock(route, sets)
+            if han is None or route is None or distance(have, avail, route) > 13:
+                continue
+            ex = example(have, avail, route, [d], set(), [INDICATOR_FOR[d]], 1, 2, False,
+                         sets, called=[3 * (t == first) if kind == "pon" else
+                                       int(first <= t < first + 3) for t in range(34)])
+            if ex is None:          # score() can't yet read four 5s with no red one
+                assert any(t[f] == 4 for t in examples(have, avail, route, [d])
+                           for f in (4, 13, 22)), label
+                continue
+            worth = ex["worth_by_ron"]
+            assert worth == "yakuman" or int(worth.split()[0]) >= han, (label, ex)
+            checked.add(label.split(" + ")[0])
+    assert len(checked) == 27            # every yaku that survives a call
+
+
+@pytest.mark.parametrize("hand, dora", [("234m567p2348s", ""), ("123m222p7p678s9s", "2p"),
+                                        ("123m456p789s9m1z", "1z")])
+def test_open_hands_only_get_yaku_routes(hand, dora):
+    r = plan_hand(hand, dora=dora, melds="999m" if hand != "123m456p789s9m1z" else "111p")
+    text = str(r["routes"])
+    assert not any(w in text for w in ("any hand", "pinfu", "iipeikou", "Riichi"))
+
+
+def test_complete_shape_without_yaku_is_not_a_win():
+    r = plan_hand("123m222p77p999s", dora="2p", melds="678s")      # dora only
+    assert not r.get("already_complete")
+    assert "7p" in [c["tile"] for c in r["best_cuts"]]
+    assert plan_hand("234m567p23488s", melds="777z")["already_complete"]
