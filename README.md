@@ -21,7 +21,7 @@ uv run mcp dev server.py # try the tools in a browser (also needs Node.js)
 To use it from Claude Code, run this with the full path to your copy:
 
 ```bash
-claude mcp add riichi-gyakuten -- uv --directory /path/to/riichi-gyakuten run server.py
+claude mcp add riichi-gyakuten -- uv --directory /path/to/riichi-gyakuten-mcp run server.py
 ```
 
 ## Example
