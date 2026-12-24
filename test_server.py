@@ -1,5 +1,6 @@
 import asyncio
 import json
+import random
 
 import pytest
 from mcp import Client
@@ -7,7 +8,7 @@ from mahjong.hand_calculating.hand_config import HandConfig, OptionalRules
 from mahjong.hand_calculating.scores import ScoresCalculator
 from mahjong.constants import EAST, SOUTH
 
-from points import at_draw, settle_draw
+from points import at_draw, not_last, passing, settle_draw
 from server import comeback, hands, mcp, plan_hand, settle
 
 
@@ -79,7 +80,8 @@ def by_count(r, i_am, rival_is):
 
 def test_passing_at_a_draw():
     # 3,500 behind: the gap closes by 4,000 with one or three tenpai, but 3,000 with two
-    r = at_draw([28500, 25000, 25000, 21500], me=1, rival=0, dealer=3, last_hand=True)
+    r = at_draw([28500, 25000, 25000, 21500], me=1, rival=0, dealer=3, last_hand=True,
+                reached=passing(1, 0))
     alone = by_count(r, "tenpai", "noten")
     assert {k: v["passes_rival"] for k, v in alone.items()} == {"1": True, "2": False, "3": True}
     assert alone["1"] == {"me": 3000, "rival": -1000, "passes_rival": True}
@@ -88,14 +90,15 @@ def test_passing_at_a_draw():
 
 
 def test_who_plays_on_after_a_draw():
-    scores = [30000, 25000, 25000, 20000]
-    me_dealer = at_draw(scores, 3, 0, 3, True)["what_happens_next"]
+    scores, goal = [30000, 25000, 25000, 20000], passing(3, 0)
+    me_dealer = at_draw(scores, 3, 0, 3, True, goal)["what_happens_next"]
     assert "another hand" in me_dealer["if_i_am_tenpai"]
     assert "game ends" in me_dealer["if_i_am_noten"]
-    assert "lose the deal" in at_draw(scores, 3, 0, 3, False)["what_happens_next"]["if_i_am_noten"]
-    other = at_draw(scores, 3, 0, 1, True)["what_happens_next"]["either_way"]
+    more_hands = at_draw(scores, 3, 0, 3, False, goal)["what_happens_next"]
+    assert "lose the deal" in more_hands["if_i_am_noten"]
+    other = at_draw(scores, 3, 0, 1, True, goal)["what_happens_next"]["either_way"]
     assert "game ends" in other and "rival" not in other
-    assert "rival" in at_draw(scores, 3, 0, 0, True)["what_happens_next"]["either_way"]
+    assert "rival" in at_draw(scores, 3, 0, 0, True, goal)["what_happens_next"]["either_way"]
 
 
 def test_last_hand_needs_scores():
@@ -113,4 +116,91 @@ def test_ryuukyoku_over_mcp():
             assert draw["tiles_from_tenpai"] == 1 and "5p" in draw["draws_that_help"]
             assert "another hand" in draw["what_happens_next"]["if_i_am_tenpai"]
             assert len(draw["points"]) == 4
+    asyncio.run(go())
+
+
+def test_avoid_last_options_are_the_smallest_that_work():
+    rng = random.Random(15)
+    for _ in range(300):
+        cuts = sorted(rng.sample(range(0, 1001), 3))
+        scores = [100 * (b - a) for a, b in zip([0, *cuts], [*cuts, 1000])]
+        me, dealer, honba = scores.index(min(scores)), rng.randrange(4), rng.randrange(3)
+        r = comeback(scores, me, None, dealer, honba)["avoid_last"]
+        assert r["in_last_now"]
+        for loser in [None] + [p for p in range(4) if p != me]:
+            got = r["tsumo" if loser is None else f"ron_from_player_{loser}"]
+            for label, han, base in hands(loser is None):
+                end = settle(scores, me, dealer, honba, 0, base, loser)
+                works = sorted(end).index(end[me]) > 0      # someone is strictly below me
+                if label in got:
+                    assert works, (scores, label)
+                elif works:                                 # then a smaller one was listed
+                    assert any(b <= base for x, _, b in hands(loser is None) if x in got)
+
+
+def test_avoid_last_can_come_from_dropping_someone():
+    # 6,000 behind third: 3,200 off them makes 14,200 against 13,800. Off first it doesn't
+    r = comeback([40000, 32000, 17000, 11000], me=3, rival=None, dealer=0)["avoid_last"]
+    assert r["gap_to_third"] == 6000
+    assert "3 han 25 fu" in r["ron_from_player_2"]
+    assert "3 han 25 fu" not in r["ron_from_player_0"]
+
+
+def test_safe_deal_in_is_the_limit():
+    # 5,000 above last: 4,500 leaves 15,500 against 15,000. Paying last place counts
+    # double, so 2,300 leaves 17,700 against 17,300, and the next size up is 2,600
+    scores = [40000, 25000, 20000, 15000]
+    r = comeback(scores, me=2, rival=None, dealer=0)["avoid_last"]
+    assert (r["in_last_now"], r["lead_over_last"]) == (False, 5000)
+    assert r["biggest_safe_deal_in"]["to_player_1"]["points"] == 4500
+    assert r["biggest_safe_deal_in"]["to_player_3"]["points"] == 2300
+    for p, safe in r["biggest_safe_deal_in"].items():
+        w, worse = int(p[-1]), []
+        for label, _, base in hands(False):
+            end = settle(scores, w, 0, 0, 0, base, 2)
+            if scores[2] - end[2] > safe["points"]:
+                worse.append(end[2] > min(end))
+        assert not any(worse)
+
+
+def test_draw_goal_holds_whoever_else_is_tenpai():
+    # Tied for last with player 1, so it matters which of the others is tenpai
+    r = at_draw([40000, 20000, 20000, 20000], me=3, rival=2, dealer=0, last_hand=True,
+                reached=not_last(3), goal="avoids_last")
+    assert by_count(r, "tenpai", "noten")["1"]["avoids_last"]
+    assert by_count(r, "tenpai", "tenpai")["2"]["avoids_last"]          # player 1 drops
+    assert not by_count(r, "tenpai", "tenpai")["3"]["avoids_last"]      # player 1 may not
+
+
+@pytest.mark.parametrize("call", [
+    lambda: plan_hand("123m779p1z2z3z368s7z", avoid_last=True),
+    lambda: comeback([25000] * 4, 0, 4, 1), lambda: comeback([25000] * 4, 0, 0, 1)])
+def test_bad_goals(call):
+    with pytest.raises(ValueError):
+        call()
+
+
+def test_note_when_last_place_is_out_of_reach():
+    r = plan_hand("234m67p2388s5z", melds="444z", avoid_last=True, me=3, dealer=0,
+                  scores=[40000, 30000, 28000, 2000])
+    assert "leave last place" in r["note"] and "guaranteed to do it" in r["note"]
+
+
+def test_plan_to_avoid_last_over_mcp():
+    async def go():
+        async with Client(mcp) as c:
+            r = await c.call_tool("plan_hand", dict(
+                hand="234m567p2348s", melds="777z", avoid_last=True, last_hand=True,
+                scores=[45000, 30000, 13400, 11600], me=3, dealer=0))
+            plan = json.loads(r.content[0].text)
+            assert plan["rival"] == 2
+            top = plan["routes"][0]     # 1,800 behind third: 1,000 off them is enough
+            assert top["aim_for"] == "yakuhai Red" and "passes_rival" not in top
+            assert top["avoids_last"] == {"ron_from_anyone_else": False,
+                                          "ron_from_rival": True, "tsumo": False}
+            assert "note" not in plan
+            assert "avoids_last" in str(plan["ryuukyoku"]["points"])
+            r = await c.call_tool("comeback", dict(
+                scores=[45000, 30000, 13400, 11600], me=3, rival=None, dealer=0))
+            assert json.loads(r.content[0].text)["avoid_last"]["gap_to_third"] == 1800
     asyncio.run(go())

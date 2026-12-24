@@ -567,7 +567,7 @@ WIN_SHARE = {"ron_from_anyone_else": .4, "ron_from_rival": .2, "tsumo": .4}
 
 
 def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
-         draws_left=12, top=5, melds="", red_fives=True):
+         draws_left=12, top=5, melds="", red_fives=True, goal="passes_rival"):
     if not red_fives and "0" in hand + melds + dora + indicator + visible:
         raise ValueError("0 means a red five, but red_fives is off; write it as 5")
     have, reds = parse(hand)            # concealed tiles; called ones are added below
@@ -731,13 +731,16 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
     if n == 13:
         small = Future(have, avail, draws_left, samples=5000)   # rougher but much faster
         now = index(small) or 1
-        adds = sorted(((index(small, t, 1), t) for t in range(34) if avail[t] > have[t]), reverse=True)
+        adds = sorted(((index(small, t, 1), t) for t in range(34) if avail[t] > have[t]),
+                      reverse=True)
         out["best_draws"] = [{"tile": name(t), "left": avail[t] - have[t],
                               "times_better": round(v / now, 1)} for v, t in adds[:8]]
     out["fastest_finish_any_value"] = fastest
     if falls_short:
-        out["note"] = ("No hand big enough to pass the rival is within reach, so none of "
-                       "these routes is guaranteed to pass. They are the best hands from here.")
+        aim, verb = (("pass the rival", "pass") if goal == "passes_rival" else
+                     ("leave last place", "do it"))
+        out["note"] = (f"No hand big enough to {aim} is within reach, so none of these routes "
+                       f"is guaranteed to {verb}. They are the best hands from here.")
     out["routes"], shown = [], set()
     for _, _, label, route, chance, passes, pinfu, han in goals:
         if chance < .001 or len(shown) == top:
@@ -751,7 +754,7 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
                 "tiles_needed": distance(have, avail, route),
                 "best_case_chance_percent": round(100 * float(chance), 1)}
         if judge:
-            item["passes_rival"] = passes
+            item[goal] = passes
         if n == 13:
             item["draws_that_help"] = " ".join(name(t) for t in got)
         else:

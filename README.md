@@ -4,7 +4,7 @@ A comeback coach for riichi mahjong, as an MCP server. *Gyakuten* (逆転) means
 
 The code does all of the math, and the model only explains the results. It has two tools:
 
-- `comeback`: how big a hand do I need to pass a rival this round?
+- `comeback`: how big a hand do I need to pass a rival this round, or to get out of last place? If I'm not last, how big a hand can I deal into and stay out of it?
 - `plan_hand`: given my tiles, the dora, and the scores, which yaku should I aim for, what should I draw, and what should I cut?
 
 ## Install
@@ -81,6 +81,10 @@ In plain words: a chanta hand with riichi passes first place by tsumo or by ron 
 
 `plan_hand` also returns a `ryuukyoku` part: how many tiles you are from tenpai with any shape, what each split of the noten payments does to you and your rival, and whether there is another hand. Set `last_hand` to true in the final hand of the game.
 
+### Avoiding last place
+
+Fourth place is the most costly finish, so both tools can aim at it directly. `comeback` always returns an `avoid_last` part. In `plan_hand`, set `avoid_last` to true to look for hands that leave you ahead of at least one player, instead of passing a chosen rival.
+
 ## Rules assumed
 
 - Four players.
@@ -89,7 +93,7 @@ In plain words: a chanta hand with riichi passes first place by tsumo or by ron 
 - The dealer keeps the deal when tenpai at an exhaustive draw, and tenpai with no yaku (keiten) counts.
 - No kiriage mangan.
 - 13 or more han counts as a yakuman.
-- Passing a rival means strictly more points, because rulesets break ties differently.
+- Passing a rival means strictly more points, because rulesets break ties differently. For the same reason, tying for last counts as last.
 
 ## Limits
 
@@ -99,7 +103,7 @@ In plain words: a chanta hand with riichi passes first place by tsumo or by ron 
 - **No pao.** Responsibility payments for a yakuman are not counted.
 - **Chances are not predictions.** They assume perfect foresight, so use them only to compare choices. Small gaps are noise.
 - **No defense.** It ignores danger from opponents and does not check furiten.
-- **One rival at a time.** It does not work out your final placement against all three players.
+- **One goal at a time.** It aims to pass one rival or to avoid last place. It does not weigh uma or work out your expected final placement.
 - **Ryuukyoku.** It does not estimate how likely you or anyone else is to be tenpai. It ignores leftover riichi sticks, nagashi mangan, negative scores ending the game, and extra rounds when nobody has 30,000.
 - **Riichi is assumed** when you pass no scores or have at least 1,000 points. Ippatsu and ura dora are never counted.
 - **Speed.** A hand that is far from complete can take several seconds.

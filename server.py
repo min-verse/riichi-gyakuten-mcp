@@ -1,6 +1,6 @@
 """Riichi Gyakuten: a comeback coach for riichi mahjong, as an MCP server.
 
-comeback:  how big a hand do I need to pass a rival?
+comeback:  how big a hand do I need to pass a rival, or to avoid last place?
 plan_hand: which hand should I build from these tiles to get there?
 
 Rules assumed: 4 players, no kiriage mangan, and 13+ han counts as a yakuman.
@@ -12,7 +12,8 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from hand import plan
-from points import at_draw, hands, options, settle  # noqa: F401 (tests use hands, settle)
+from points import (at_draw, avoiding_last, hands, not_last, options,  # noqa: F401
+                    passing, settle)                    # (tests use hands)
 
 mcp = MCPServer("riichi-gyakuten")
 
@@ -33,32 +34,41 @@ def tool(fn):
 
 
 @tool
-def comeback(scores: list[int], me: int, rival: int, dealer: int,
+def comeback(scores: list[int], me: int, rival: int | None, dealer: int,
              honba: int = 0, riichi_sticks: int = 0) -> dict:
-    """Find the smallest hands that move me past a rival this round.
+    """Find the smallest hands that move me past a rival, or out of last place.
 
-    Use for riichi mahjong questions like "what do I need to take first?".
-    Never work the points out yourself; report what this returns.
+    Use for riichi mahjong questions like "what do I need to take first?" and "what
+    do I need to avoid fourth?". Never work the points out yourself; report what
+    this returns.
+
+    "avoid_last" is always included. If I'm last, it has the smallest hands that get
+    me out. If not, it has the biggest hand I can deal into and still not be last.
 
     scores: four current scores. me, rival, dealer: positions 0-3 in that list.
+    rival: null if the question is only about avoiding last place.
     riichi_sticks: 1000-point sticks on the table, including mine if I declared.
     Scores must already have declared riichi sticks subtracted.
     """
     if len(scores) != 4:
         raise ValueError("scores needs exactly 4 numbers")
-    if any(p not in range(4) for p in (me, rival, dealer)) or me == rival:
+    if any(p not in range(4) for p in (me, dealer)) or me == rival or \
+            rival is not None and rival not in range(4):
         raise ValueError("me, rival and dealer must be 0-3, and me != rival")
     if honba < 0 or riichi_sticks < 0:
         raise ValueError("honba and riichi_sticks cannot be negative")
 
-    args = (scores, me, rival, dealer, honba, riichi_sticks)
+    args = (scores, me, dealer, honba, riichi_sticks)
+    last = {"avoid_last": avoiding_last(*args)}
+    if rival is None:
+        return last
     other = next(p for p in range(4) if p not in (me, rival))
     return {
         "gap": scores[rival] - scores[me],
-        "tsumo": options(*args, None),
-        "ron_from_rival": options(*args, rival),
-        "ron_from_anyone_else": options(*args, other),
-    }
+        "tsumo": options(*args, None, passing(me, rival)),
+        "ron_from_rival": options(*args, rival, passing(me, rival)),
+        "ron_from_anyone_else": options(*args, other, passing(me, rival)),
+    } | last
 
 
 @tool
@@ -68,7 +78,7 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
               visible: str = "", draws_left: int = 12,
               melds: str | None = None, red_fives: bool = True,
-              last_hand: bool = False) -> dict:
+              last_hand: bool = False, avoid_last: bool = False) -> dict:
     """Plan a riichi hand: which yaku to aim for, what to draw, what to cut.
 
     Pass scores to recommend hands big enough to move me past the rival. If none is
@@ -100,33 +110,42 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
       five to hold on to.
     last_hand: true in the final hand of the game (all last, usually South 4).
       Needs scores.
+    avoid_last: true if the aim is not finishing fourth, rather than passing one
+      rival. Needs scores. rival is then ignored: "rival" in the result is the lowest
+      other player, and each route says avoids_last instead of passes_rival.
     """
     if last_hand and scores is None:
         raise ValueError("last_hand needs scores, me, rival, and dealer")
-    judge = None
+    if avoid_last and scores is None:
+        raise ValueError("avoid_last needs scores, me, and dealer")
+    judge, goal = None, "avoids_last" if avoid_last else "passes_rival"
     seat = "ESWN".find(seat_wind.upper() or "S")
     if scores is not None:
+        if avoid_last and len(scores) == 4 and me in range(4):
+            rival = min((p for p in range(4) if p != me), key=lambda p: scores[p])
         if len(scores) != 4 or me == rival or any(
                 p not in range(4) for p in (me, rival, dealer)):
             raise ValueError("need 4 scores, positions 0-3, and me != rival")
         if honba < 0 or riichi_sticks < 0:
             raise ValueError("honba and riichi_sticks cannot be negative")
         seat = (me - dealer) % 4
-        other = next(p for p in range(4) if p not in (me, rival))
+        reached = not_last(me) if avoid_last else passing(me, rival)
+        losers = {"tsumo": [None], "ron_from_rival": [rival],
+                  "ron_from_anyone_else": [p for p in range(4) if p not in (me, rival)]}
 
         def judge(base, how):
-            loser = {"tsumo": None, "ron_from_rival": rival,
-                     "ron_from_anyone_else": other}[how]
-            end = settle(scores, me, dealer, honba, riichi_sticks, base, loser)
-            return end[me] > end[rival]
+            return all(reached(settle(scores, me, dealer, honba, riichi_sticks, base, loser))
+                       for loser in losers[how])
     rnd = "ESWN".find(round_wind.upper() or "?")
     if seat < 0 or rnd < 0:
         raise ValueError("winds are E, S, W or N")
     result = plan(hand, dora, dora_indicator, rnd, seat, visible, judge,
                   can_riichi=scores is None or scores[me] >= 1000,
-                  draws_left=draws_left, melds=melds or "", red_fives=red_fives)
+                  draws_left=draws_left, melds=melds or "", red_fives=red_fives, goal=goal)
     if scores is not None and "ryuukyoku" in result:
-        result["ryuukyoku"] |= at_draw(scores, me, rival, dealer, last_hand)
+        result["ryuukyoku"] |= at_draw(scores, me, rival, dealer, last_hand, reached, goal)
+    if avoid_last:
+        result["rival"] = rival
     return result
 
 

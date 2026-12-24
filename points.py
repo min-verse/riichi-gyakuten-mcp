@@ -1,4 +1,5 @@
 """Riichi points: payments, final scores, and the smallest hand that passes a rival."""
+from itertools import combinations
 from math import ceil
 
 LIMITS = [(5, 2000, "mangan"), (6, 3000, "haneman"), (8, 4000, "baiman"),
@@ -53,10 +54,21 @@ def settle_draw(scores, tenpai):
             for p, s in enumerate(scores)]
 
 
-def at_draw(scores, me, rival, dealer, last_hand):
+def passing(me, rival):
+    """A goal: given final scores, am I strictly ahead of the rival?"""
+    return lambda end: end[me] > end[rival]
+
+
+def not_last(me):
+    """A goal: is anyone strictly below me? A tie for last still counts as last."""
+    return lambda end: end[me] > min(end)
+
+
+def at_draw(scores, me, rival, dealer, last_hand, reached, goal="passes_rival"):
     """What ryuukyoku does to me and the rival, and whether play goes on.
 
-    The dealer keeps the deal when tenpai, with or without a yaku.
+    The dealer keeps the deal when tenpai, with or without a yaku. The goal counts
+    as reached only if it is whichever of the other players are tenpai.
     """
     others = [p for p in range(4) if p not in (me, rival)]
     outcomes = []
@@ -64,11 +76,11 @@ def at_draw(scores, me, rival, dealer, last_hand):
         for rival_is in ("noten", "tenpai"):
             by_count = {}
             for k in range(3):
-                tenpai = others[:k] + [me] * (i_am == "tenpai") + [rival] * (rival_is == "tenpai")
-                end = settle_draw(scores, tenpai)
-                by_count[str(len(tenpai))] = {"me": end[me] - scores[me],
-                                              "rival": end[rival] - scores[rival],
-                                              "passes_rival": end[me] > end[rival]}
+                us = [me] * (i_am == "tenpai") + [rival] * (rival_is == "tenpai")
+                ends = [settle_draw(scores, [*us, *some]) for some in combinations(others, k)]
+                by_count[str(len(us) + k)] = {"me": ends[0][me] - scores[me],
+                                              "rival": ends[0][rival] - scores[rival],
+                                              goal: all(map(reached, ends))}
             outcomes.append({"i_am": i_am, "rival_is": rival_is, "by_tenpai_players": by_count})
     if me == dealer:
         after = {"if_i_am_tenpai": "I stay dealer and play another hand.",
@@ -80,19 +92,46 @@ def at_draw(scores, me, rival, dealer, last_hand):
     return {"what_happens_next": after, "points": outcomes}
 
 
-def options(scores, me, rival, dealer, honba, sticks, loser):
-    """Smallest qualifying fu for each han, stopping at the first limit hand."""
+def options(scores, me, dealer, honba, sticks, loser, reached):
+    """Smallest fu for each han that reaches the goal, up to the first limit hand."""
     found, seen = [], set()
     for label, han, base in hands(tsumo=loser is None):
         if han in seen:
             continue
         end = settle(scores, me, dealer, honba, sticks, base, loser)
-        if end[me] > end[rival]:
+        if reached(end):
             seen.add(han)
             found.append(label)
             if han >= 5:
                 break
     return found or ["not possible with a single yakuman"]
+
+
+def safe_deal_in(scores, me, winner, dealer, honba, sticks, reached):
+    """The biggest hand I can deal into and still reach the goal, or None."""
+    safe = None
+    for label, _, base in sorted(hands(tsumo=False), key=lambda h: h[2]):
+        end = settle(scores, winner, dealer, honba, sticks, base, loser=me)
+        if not reached(end):
+            break
+        safe = {"up_to": label, "points": scores[me] - end[me]}
+    return safe
+
+
+def avoiding_last(scores, me, dealer, honba, sticks):
+    """What it takes to leave last place, or how much room I have above it."""
+    reached, others = not_last(me), [p for p in range(4) if p != me]
+    if reached(scores):
+        return {"in_last_now": False,
+                "lead_over_last": scores[me] - min(scores),
+                "biggest_safe_deal_in": {
+                    f"to_player_{p}": safe_deal_in(scores, me, p, dealer, honba, sticks, reached)
+                    or "none" for p in others}}
+    args = (scores, me, dealer, honba, sticks)
+    return {"in_last_now": True,
+            "gap_to_third": min(scores[p] for p in others) - scores[me],
+            "tsumo": options(*args, None, reached)} | {
+            f"ron_from_player_{p}": options(*args, p, reached) for p in others}
 
 
 def base_points(han: int, fu: int, yakuman: bool = False) -> int:
