@@ -6,7 +6,10 @@ plan_hand: which hand should I build from these tiles to get there?
 Rules assumed: 4 players, no kiriage mangan, and 13+ han counts as a yakuman.
 "Pass" means strictly more points, because rulesets break ties differently.
 """
+from functools import wraps
+
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from hand import plan
 from points import hands, options, settle  # noqa: F401 (tests use hands, settle)
@@ -14,7 +17,22 @@ from points import hands, options, settle  # noqa: F401 (tests use hands, settle
 mcp = MCPServer("riichi-gyakuten")
 
 
-@mcp.tool()
+def tool(fn):
+    """Register fn as a tool whose ValueError messages reach the model.
+
+    MCP hides other exceptions, so the advice on fixing bad input would be lost.
+    """
+    @wraps(fn)
+    def run(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except ValueError as e:
+            raise ToolError(str(e)) from e
+    mcp.tool()(run)
+    return fn
+
+
+@tool
 def comeback(scores: list[int], me: int, rival: int, dealer: int,
              honba: int = 0, riichi_sticks: int = 0) -> dict:
     """Find the smallest hands that move me past a rival this round.
@@ -43,7 +61,7 @@ def comeback(scores: list[int], me: int, rival: int, dealer: int,
     }
 
 
-@mcp.tool()
+@tool
 def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               round_wind: str = "S", seat_wind: str = "",
               scores: list[int] | None = None, me: int = 0, rival: int = 1,
