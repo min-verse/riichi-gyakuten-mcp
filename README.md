@@ -45,13 +45,13 @@ Real output, trimmed to the first three cuts, the first three draws, and the top
   "round_wind": "South",
   "first_to_let_go": [
     {"tile": "1z", "keeps_percent_of_chances": 82},
-    {"tile": "2z", "keeps_percent_of_chances": 82},
+    {"tile": "2z", "keeps_percent_of_chances": 81},
     {"tile": "3z", "keeps_percent_of_chances": 81}
   ],
   "best_draws": [
-    {"tile": "2p", "left": 4, "times_better": 5.9},
+    {"tile": "2p", "left": 4, "times_better": 5.8},
     {"tile": "8p", "left": 4, "times_better": 2.8},
-    {"tile": "2z", "left": 3, "times_better": 2.8}
+    {"tile": "7z", "left": 3, "times_better": 2.8}
   ],
   "fastest_finish_any_value": {
     "tiles_needed": 5,
@@ -92,6 +92,7 @@ Fourth place is the most costly finish, so both tools can aim at it directly. `c
 - Open tanyao (kuitan) is allowed.
 - One red five per suit (aka-ari). For games without them (aka-nashi), set `red_fives` to false.
 - The dealer keeps the deal when tenpai at an exhaustive draw, and tenpai with no yaku (keiten) counts.
+- If nobody has 30,000 points after the last hand, there is an extra round. Set `extra_round` to false if you don't play this way.
 - No kiriage mangan.
 - 13 or more han counts as a yakuman.
 - Passing a rival means strictly more points, because rulesets break ties differently. For the same reason, tying for last counts as last.
@@ -100,12 +101,13 @@ Fourth place is the most costly finish, so both tools can aim at it directly. `c
 
 - **Calling advice leans toward skipping.** `should_call` assumes nobody else wins first and that you make no later calls, so give speed more weight late in a hand.
 - **How to write melds.** Pass the pon, chi, and kan you already have in `melds`, such as `"777z 234s"`. An open kan is `"7777z"`, and a closed kan goes in brackets, `"[7777z]"`. List another player's kan in `visible` as all four tiles, `"4444s"`, and no route will use that tile.
-- **Some rare yaku are not suggested,** such as sankantsu, sanankou, and sanshoku doukou.
+- **A few yaku are not suggested,** such as ryanpeikou, honroutou, and the rarest yakuman. Kan yaku only appear once you have the kans.
+- **Sanankou is only counted by tsumo,** because a ron can finish one of its three triplets.
 - **Kuikae is only checked by `should_call`.** `plan_hand` does not know which tile you just called, so its suggested cut right after a call may be illegal.
-- **No pao.** Responsibility payments for a yakuman are not counted.
+- **You have to say who is liable for pao.** Set `pao` to the player who fed the call that completed three dragon or four wind sets. They then pay the whole tsumo, or half of a ron off someone else, plus the honba. Rulesets differ on the honba.
+- **Furiten needs your discards.** List them in `my_discards`. Temporary furiten, from passing on a winning tile, is not checked.
 - **Chances are not predictions.** They assume perfect foresight, so use them only to compare choices. Small gaps are noise.
-- **No defense.** It ignores danger from opponents and does not check furiten.
+- **No defense.** It ignores danger from opponents.
 - **One goal at a time.** It aims to pass one rival or to avoid last place. It does not weigh uma or work out your expected final placement.
-- **Ryuukyoku.** It does not estimate how likely you or anyone else is to be tenpai. It ignores leftover riichi sticks, nagashi mangan, negative scores ending the game, and extra rounds when nobody has 30,000.
+- **Ryuukyoku.** It does not estimate how likely you or anyone else is to be tenpai. It ignores leftover riichi sticks, nagashi mangan, and negative scores ending the game.
 - **Riichi is assumed** when you pass no scores or have at least 1,000 points. Ippatsu and ura dora are never counted.
-- **Speed.** A hand that is far from complete can take several seconds.

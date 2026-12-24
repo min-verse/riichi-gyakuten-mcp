@@ -28,10 +28,21 @@ def hands(tsumo: bool):
         yield name, han, base
 
 
-def settle(scores, me, dealer, honba, sticks, base, loser=None):
-    """Final scores after I win. loser=None means tsumo."""
+def settle(scores, me, dealer, honba, sticks, base, loser=None, pao=None):
+    """Final scores after I win. loser=None means tsumo.
+
+    pao: the player responsible for my yakuman, if any. They pay for all of a tsumo,
+    or half of a ron off someone else, and the honba either way.
+    """
     out = list(scores)
-    if loser is None:
+    if pao is not None and pao != loser:
+        total = up100(base * (6 if me == dealer else 4))
+        owed = [(pao, total)] if loser is None else [(pao, total // 2), (loser, total // 2)]
+        for p, pay in owed:
+            pay += 300 * honba * (p == pao)
+            out[p] -= pay
+            out[me] += pay
+    elif loser is None:
         for p in range(4):
             if p != me:
                 double = me == dealer or p == dealer
@@ -64,11 +75,20 @@ def not_last(me):
     return lambda end: end[me] > min(end)
 
 
-def at_draw(scores, me, rival, dealer, last_hand, reached, goal="passes_rival"):
+def after_draw(end, dealer_tenpai, extra_round):
+    """What follows ryuukyoku in the last hand."""
+    if dealer_tenpai:
+        return "another hand"
+    return "extra round" if extra_round and max(end) < 30000 else "game ends"
+
+
+def at_draw(scores, me, rival, dealer, last_hand, reached, goal="passes_rival",
+            extra_round=True):
     """What ryuukyoku does to me and the rival, and whether play goes on.
 
     The dealer keeps the deal when tenpai, with or without a yaku. The goal counts
     as reached only if it is whichever of the other players are tenpai.
+    extra_round: the game goes on past the last hand while nobody has 30,000.
     """
     others = [p for p in range(4) if p not in (me, rival)]
     outcomes = []
@@ -77,18 +97,26 @@ def at_draw(scores, me, rival, dealer, last_hand, reached, goal="passes_rival"):
             by_count = {}
             for k in range(3):
                 us = [me] * (i_am == "tenpai") + [rival] * (rival_is == "tenpai")
-                ends = [settle_draw(scores, [*us, *some]) for some in combinations(others, k)]
+                tenpai = [[*us, *some] for some in combinations(others, k)]
+                ends = [settle_draw(scores, who) for who in tenpai]
                 by_count[str(len(us) + k)] = {"me": ends[0][me] - scores[me],
                                               "rival": ends[0][rival] - scores[rival],
                                               goal: all(map(reached, ends))}
+                if last_hand:
+                    then = {after_draw(end, dealer in who, extra_round)
+                            for end, who in zip(ends, tenpai)}
+                    by_count[str(len(us) + k)]["then"] = " or ".join(sorted(then))
             outcomes.append({"i_am": i_am, "rival_is": rival_is, "by_tenpai_players": by_count})
+    ends_text = "the game ends" + (", unless nobody has 30,000 points. Then there is an extra "
+                                   "round." if extra_round else ".")
     if me == dealer:
         after = {"if_i_am_tenpai": "I stay dealer and play another hand.",
-                 "if_i_am_noten": "The game ends." if last_hand else "I lose the deal."}
+                 "if_i_am_noten": "If I am noten, " + ends_text if last_hand else
+                 "I lose the deal."}
     else:
         who = "rival (the dealer)" if rival == dealer else "dealer"
         after = {"either_way": f"If the {who} is tenpai, there is another hand with the same "
-                 "dealer. If not, " + ("the game ends." if last_hand else "the deal moves on.")}
+                 "dealer. If not, " + (ends_text if last_hand else "the deal moves on.")}
     return {"what_happens_next": after, "points": outcomes}
 
 

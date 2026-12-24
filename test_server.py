@@ -85,7 +85,7 @@ def test_passing_at_a_draw():
                 reached=passing(1, 0))
     alone = by_count(r, "tenpai", "noten")
     assert {k: v["passes_rival"] for k, v in alone.items()} == {"1": True, "2": False, "3": True}
-    assert alone["1"] == {"me": 3000, "rival": -1000, "passes_rival": True}
+    assert alone["1"]["me"] == 3000 and alone["1"]["rival"] == -1000
     for i_am, rival_is in (("tenpai", "tenpai"), ("noten", "noten"), ("noten", "tenpai")):
         assert not any(v["passes_rival"] for v in by_count(r, i_am, rival_is).values())
 
@@ -246,3 +246,52 @@ def test_should_call_over_mcp():
             bad = await c.call_tool("should_call", CHEAP_PON | {"discard": "77z"})
             assert bad.is_error and "one tile" in bad.content[0].text
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("dealer, loser, expected", [
+    (0, None, [0, 48000, -48000, 0]), (0, 3, [0, 48000, -24000, -24000]),
+    (0, 2, [0, 48000, -48000, 0])])
+def test_pao_payments(dealer, loser, expected):
+    """I'm player 1 here, and 48,000 is a dealer yakuman; so rotate the dealer to me."""
+    got = settle([0] * 4, 1, 1, 0, 0, 8000, loser, pao=2)
+    assert got == expected and sum(got) == 0
+    child = settle([0] * 4, 1, dealer, 2, 0, 8000, loser, pao=2)
+    assert child[1] == 32600 and sum(child) == 0
+    assert child[2] == (-16600 if loser == 3 else -32600)       # the pao player owes the honba
+
+
+def test_pao_can_be_what_passes_the_rival():
+    # 45,000 behind: a normal tsumo closes 40,000, but the rival paying it all closes 64,000
+    s = dict(scores=[60000, 15000, 15000, 10000], me=1, rival=0, dealer=3)
+    assert comeback(**s)["tsumo"] == ["not possible with a single yakuman"]
+    r = comeback(**s, pao=0)["yakuman_with_pao"]
+    assert r == {"tsumo": True, "ron_from_player_0": True, "ron_from_player_2": True,
+                 "ron_from_player_3": True}
+    hand = dict(hand="23m8p8p", melds="555z 666z 777z", **s)
+    top = lambda **kw: next(x for x in plan_hand(**hand, **kw)["routes"]
+                            if x["aim_for"] == "daisangen")["passes_rival"]
+    assert not top()["tsumo"] and top(pao=0)["tsumo"] and not top(pao=2)["tsumo"]
+
+
+@pytest.mark.parametrize("bad", [dict(pao=1), dict(pao=4)])
+def test_bad_pao(bad):
+    with pytest.raises(ValueError, match="another player"):
+        comeback([25000] * 4, 1, 0, 3, **bad)
+
+
+@pytest.mark.parametrize("scores, extra, then", [
+    ([28500, 25000, 25000, 21500], True, "extra round"),
+    ([28500, 25000, 25000, 21500], False, "game ends"),
+    ([33500, 25000, 25000, 16500], True, "game ends")])
+def test_extra_round_when_nobody_has_30000(scores, extra, then):
+    r = at_draw(scores, me=1, rival=0, dealer=0, last_hand=True, reached=passing(1, 0),
+                extra_round=extra)
+    assert by_count(r, "noten", "noten")["0"]["then"] == then           # the dealer is noten
+    assert by_count(r, "noten", "tenpai")["1"]["then"] == "another hand"
+    assert ("30,000" in r["what_happens_next"]["either_way"]) == extra
+
+
+def test_draw_outcome_can_depend_on_who_is_tenpai():
+    r = at_draw([33000, 25000, 25000, 17000], me=1, rival=0, dealer=3, last_hand=True,
+                reached=passing(1, 0))
+    assert by_count(r, "tenpai", "noten")["2"]["then"] == "another hand or game ends"

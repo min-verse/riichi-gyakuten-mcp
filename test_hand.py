@@ -5,7 +5,7 @@ from mahjong.shanten import Shanten
 
 from hand import (Future, INDICATOR_FOR, discards, distance, draws, example, keiten_distance,
                   name, next_tile,
-                  least_fu, lock, open_han, parse, parse_melds, plan, possible_calls,
+                  least_fu, examples, lock, open_han, parse, parse_melds, plan, possible_calls,
                   routes, score, show)
 from server import plan_hand, should_call
 
@@ -54,7 +54,7 @@ def test_every_route_is_worth_what_it_guarantees():
             continue
         avail = [4 - (t == INDICATOR_FOR[d]) for t in range(34)]
         for label, route, han, pinfu in routes([4, 5, 6, 1, 2], [d]):
-            if distance(c, avail, route) > 13:
+            if distance(c, avail, route) > 13 or "sanankou" in label:   # tested by tsumo below
                 continue
             ex = example(c, avail, route, [d], set(), [INDICATOR_FOR[d]], 1, 2, True,
                          pinfu=bool(pinfu))
@@ -238,7 +238,7 @@ def test_every_open_route_is_worth_what_it_guarantees():
         avail = [4 - (t == INDICATOR_FOR[d]) for t in range(34)]
         for label, route, han, pinfu in routes([4, 5, 6, 1, 2], [d]):
             han, route = open_han(label, han, pinfu), lock(route, sets)
-            if han is None or route is None or distance(have, avail, route) > 13:
+            if None in (han, route) or "sanankou" in label or distance(have, avail, route) > 13:
                 continue
             ex = example(have, avail, route, [d], set(), [INDICATOR_FOR[d]], 1, 2, False,
                          sets, called=[3 * (t == first) if kind == "pon" else
@@ -247,7 +247,7 @@ def test_every_open_route_is_worth_what_it_guarantees():
             worth = ex["worth_by_ron"]
             assert worth == "yakuman" or int(worth.split()[0]) >= han, (label, ex)
             checked.add(label.split(" + ")[0])
-    assert len(checked) == 27            # every yaku that survives a call
+    assert len(checked) == 38            # every yaku that survives a call
 
 
 @pytest.mark.parametrize("hand, dora", [("234m567p2348s", ""), ("123m222p7p678s9s", "2p"),
@@ -315,7 +315,8 @@ def test_red_five_routes_are_worth_what_they_guarantee(melds):
     for label, route, han, pinfu in routes([4, 5, 6, 1, 2], [], None, reds):
         if melds:
             han, route = open_han(label, han, pinfu), lock(route, sets)
-        if "red" not in label or None in (han, route) or distance(have, avail, route) == 99:
+        if "red" not in label or "sanankou" in label or None in (han, route) or \
+                distance(have, avail, route) == 99:
             continue
         ex = example(have, avail, route, [], reds, [], 1, 2, not melds, sets,
                      pinfu=bool(pinfu), called=called)
@@ -476,7 +477,8 @@ def test_kan_routes_are_worth_what_they_guarantee(riichi):
             route = lock(route, sets)
             if not riichi:
                 han = open_han(label, han, pinfu)
-            if route is None or han is None or distance(have, avail, route) == 99:
+            if None in (han, route) or "sanankou" in label or \
+                    distance(have, avail, route) == 99:
                 continue
             assert not pinfu, label                         # a kan rules pinfu out
             ex = example(have, avail, route, [dora], set(), [ind], 1, 2, riichi, sets,
@@ -568,3 +570,79 @@ def test_a_call_puts_the_red_five_in_the_meld():
     assert {"pon 055p", "kan 0555p"} == {o["option"] for o in r["options"][1:]}
     r = should_call("234m46p23488s771z", "0p", True, draws_left=4)
     assert "chi 406p" in [o["option"] for o in r["options"]]
+
+
+@pytest.mark.parametrize("melds", ["", "444z", "[4444z]", "123m"])
+def test_sanankou_is_worth_what_it_guarantees_by_tsumo(melds):
+    sets = parse_melds(melds)[0]
+    called, checked = [0] * 34, 0
+    for _, first in sets:
+        for t in (0, 1, 2) if melds == "123m" else (first,) * 3:
+            called[t] += 1
+    rng, riichi = random.Random(16), melds in ("", "[4444z]")
+    pons = [first for kind, first in sets if kind == "pon"]
+    for _ in range(12):
+        have = list(called)
+        for t in rng.sample([t for t in range(34) for _ in range(4 - called[t]) if t != 30],
+                            13 - sum(called)):
+            have[t] += 1
+        avail = [4 - ("[" in melds and t == 30) for t in range(34)]
+        for label, route, han, _ in routes([4, 5, 6, 1, 2], [], None, (), (), pons):
+            route = lock(route, sets)
+            if label != "sanankou" or distance(have, avail, route) == 99:
+                continue
+            for target in examples(have, avail, route, [], limit=2):
+                for win in (t for t in range(34) if target[t] > called[t]):
+                    got = score(target, win, True, set(), [], 1, 2, riichi, sets)
+                    assert got["yakuman"] or got["han"] >= han + 2 * riichi, (label, got)
+                    assert got["yakuman"] or any("Ankou" in y for y in got["yaku"]), got
+                    checked += 1
+    assert checked > 50
+
+
+def test_closed_toitoi_counts_sanankou():
+    """At least 4 han by ron, always a yakuman by tsumo, and only 2 han once open."""
+    hand = parse("111m333p555s99s222z")[0]
+    for win in (t for t in range(34) if hand[t]):
+        ron, tsumo = (score(hand, win, by, set(), [], 1, 2, False) for by in (False, True))
+        assert (ron["yakuman"] or ron["han"] >= 4) and tsumo["yakuman"]
+    assert open_han("toitoi", 4, 0) == 2
+    assert open_han("sanshoku doukou 2 + toitoi", 6, 0) == 4
+    assert open_han("sanshoku 234", 2, 0) == 1
+
+
+@pytest.mark.parametrize("melds, hand, label, worth", [
+    ("1111m 3333p 7777s", "23m99p", "sankantsu", "at least 2 han"),
+    ("1111m 3333p 5555s 7777s", "9p", "suukantsu", "yakuman"),
+])
+def test_kan_yaku(melds, hand, label, worth):
+    r = plan_hand(hand, melds=melds)
+    assert next(x for x in r["routes"] if x["aim_for"] == label)["guaranteed"] == worth
+
+
+def test_furiten_blocks_ron_but_not_tsumo():
+    # Waiting on 1s and 4s with 4s already discarded: 1s can't be ronned either
+    s = dict(scores=[26000, 25000, 25000, 24000], me=3, rival=0, dealer=1)
+    clean = plan_hand("123456789m11p23s", **s)
+    r = plan_hand("123456789m11p23s", my_discards="4s", **s)
+    assert "furiten" not in clean and "4s" in r["furiten"]
+    for x in r["routes"]:
+        if x["tiles_needed"] == 1:
+            assert x["passes_rival"] == {"ron_from_anyone_else": False, "ron_from_rival": False,
+                                         "tsumo": True}
+    assert clean["routes"][0]["passes_rival"]["ron_from_rival"]
+
+
+def test_furiten_cuts_are_marked():
+    # Cutting 1z waits on 1s and 4s, and 4s is in my discards
+    r = plan_hand("123456789m11p23s1z", my_discards="4s")
+    assert next(c for c in r["best_cuts"] if c["tile"] == "1z").get("furiten")
+    r = plan_hand("123456789m11p23s1z", my_discards="9p")
+    assert not next(c for c in r["best_cuts"] if c["tile"] == "1z").get("furiten")
+
+
+def test_furiten_stops_a_ron_on_another_players_discard():
+    hand = dict(hand="234m567p2388s777z", discard="4s", from_left=False)
+    assert should_call(**hand)["advice"] == "ron"
+    r = should_call(**hand, my_discards="1s")
+    assert r["advice"] == "skip" and "furiten" in r["why"] and "ron" not in r

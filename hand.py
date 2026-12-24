@@ -156,20 +156,20 @@ def rule(honor, cond):
     if kind == "dora":                              # at least n of tile i
         return counts[:, arg[0]] >= arg[1]
 
-    def ok(combo, pair):
-        ends = [pair in (0, 8)] if pair >= 0 else []
-        ends += [i in (0, 8) if k == "t" else i in (0, 6) for k, i in combo]
-        return {
-            "none": not combo and pair < 0,
-            "simple": not honor and pair not in (0, 8) and not any(ends),
-            "runs": all(k == "r" for k, _ in combo),
-            "trips": all(k == "t" for k, _ in combo),
-            "outside": honor or all(ends),
-            "pair_not": pair not in arg[0] if kind == "pair_not" else True,
-            "has": all(combo.count(x) >= arg[0].count(x) for x in arg[0])
-            if kind == "has" else True,
-            "pair_is": pair == arg[0] if kind == "pair_is" else True,
-        }[kind]
+    def ends(combo, pair):
+        return ([pair in (0, 8)] if pair >= 0 else []) + [
+            i in (0, 8) if k == "t" else i in (0, 6) for k, i in combo]
+    ok = {
+        "none": lambda combo, pair: not combo and pair < 0,
+        "simple": lambda combo, pair: not honor and not any(ends(combo, pair)),
+        "runs": lambda combo, pair: all(k == "r" for k, _ in combo),
+        "trips": lambda combo, pair: all(k == "t" for k, _ in combo),
+        "outside": lambda combo, pair: honor or all(ends(combo, pair)),
+        "pair_not": lambda combo, pair: pair not in arg[0],
+        "has": lambda combo, pair: all(combo.count(x) >= arg[0].count(x) for x in arg[0]),
+        "pair_is": lambda combo, pair: pair == arg[0],
+        "triplets": lambda combo, pair: sum(k == "t" for k, _ in combo) >= arg[0],
+    }[kind]
     return np.array([ok(c, p) for _, c, p in info])
 
 
@@ -256,8 +256,13 @@ def examples(have, avail, route, dora, limit=16):
 
 
 # ---------- routes ----------
-def routes(value_tiles, dora, double_wind=None, reds=(), kans=()):
-    """(name, filters per suit, guaranteed han without riichi, is it pinfu)."""
+def routes(value_tiles, dora, double_wind=None, reds=(), kans=(), open_triplets=()):
+    """(name, filters per suit, guaranteed han without riichi, is it pinfu).
+
+    Han are for a closed hand; open_han() adjusts them. Sanankou is the exception to
+    "guaranteed": its 2 han are only sure by tsumo, and plan() treats it that way.
+    kans and open_triplets (the called ones) are tiles I already hold as sets.
+    """
     N, E = (("none",),), ()
     simple, runs, trips = (("simple",),), (("runs",),), (("trips",),)
     outside = (("outside",),)
@@ -276,7 +281,7 @@ def routes(value_tiles, dora, double_wind=None, reds=(), kans=()):
     r = [("any hand", (E,) * 4, 0, 0), ("tanyao", (simple,) * 3 + (N,), 1, 0),
          ("pinfu", (runs,) * 3 + (no_yakuhai_pair,), 1, 1),
          ("tanyao + pinfu", (simple + runs,) * 3 + (N,), 2, 1),
-         ("toitoi", (trips,) * 4, 2, 0), ("chanta", (outside,) * 3 + (E,), 2, 0),
+         ("toitoi", (trips,) * 4, 4, 0), ("chanta", (outside,) * 3 + (E,), 2, 0),
          ("junchan", (outside,) * 3 + (N,), 3, 0),
          ("daisangen", (E,) * 3 + (has(("t", 4), ("t", 5), ("t", 6)),), 13, 0),
          ("chiitoitsu", "pairs", 2, 0), ("kokushi musou", "orphans", 13, 0)]
@@ -286,16 +291,31 @@ def routes(value_tiles, dora, double_wind=None, reds=(), kans=()):
     for v in value_tiles:
         hv, label = has(("t", v)), f"yakuhai {HONORS[v]}"
         r += [(label, (E,) * 3 + (hv,), han(v), 0),
-              (f"toitoi + {label}", (trips,) * 3 + (hv,), 2 + han(v), 0)]
+              (f"toitoi + {label}", (trips,) * 3 + (hv,), 4 + han(v), 0)]
         r += [(f"honitsu ({suits[s]}) + {label}", only(s, E, N, hv), 3 + han(v), 0)
               for s in range(3)]
         r += [(f"{label} + {HONORS[w]}", (E,) * 3 + (has(("t", v), ("t", w)),),
                han(v) + han(w), 0) for w in value_tiles if w > v]
+    r.append(("daisuushii", (E,) * 3 + (has(*(("t", w) for w in range(4))),), 13, 0))
+    for w in range(4):
+        three = has(*(("t", x) for x in range(4) if x != w))
+        r.append(("shousuushii", (E,) * 3 + (three + (("pair_is", w),),), 13, 0))
+    for i in range(9):
+        same = has(("t", i))
+        r += [(f"sanshoku doukou {i+1}", (same,) * 3 + (E,), 2, 0),
+              (f"sanshoku doukou {i+1} + toitoi", (same + trips,) * 3 + (trips,), 6, 0)]
+    if len(kans) >= 3:
+        r.append(("sankantsu", (E,) * 4, 2, 0) if len(kans) == 3 else
+                 ("suukantsu", (E,) * 4, 13, 0))
+    for split in product(range(4), repeat=4):       # three concealed triplets, in any suits
+        if sum(split) == 3:
+            need = [n + sum(t // 9 == s for t in open_triplets) for s, n in enumerate(split)]
+            r.append(("sanankou", tuple((("triplets", n),) if n else E for n in need), 2, 0))
     full = has(("r", 0), ("r", 3), ("r", 6))
     for s, suit in enumerate(suits):
         r += [(f"honitsu ({suit})", only(s, E, N), 3, 0),
               (f"chinitsu ({suit})", only(s, E, N, N), 6, 0),
-              (f"honitsu ({suit}) + toitoi", only(s, trips, N, trips), 5, 0),
+              (f"honitsu ({suit}) + toitoi", only(s, trips, N, trips), 7, 0),
               (f"ittsu ({suit})", only(s, full), 2, 0),
               (f"ittsu ({suit}) + pinfu", only(s, full + runs, runs, no_yakuhai_pair), 3, 1),
               (f"ittsu ({suit}) + honitsu", only(s, full, N), 5, 0)]
@@ -359,8 +379,10 @@ def lock(route, called_sets):
     return tuple(out)
 
 
-# Yaku that are worth 1 han less once a set is called.
-CHEAPER_OPEN = ("honitsu", "chinitsu", "ittsu", "sanshoku", "chanta", "junchan")
+# Han lost once a set is called. A closed toitoi has four concealed triplets, so it
+# always includes sanankou; an open one doesn't have to.
+CHEAPER_OPEN = {"honitsu": 1, "chinitsu": 1, "ittsu": 1, "sanshoku": 1, "chanta": 1,
+                "junchan": 1, "toitoi": 2}
 
 
 def open_han(label, han, pinfu):
@@ -371,7 +393,8 @@ def open_han(label, han, pinfu):
     """
     if pinfu or "iipeikou" in label or label.startswith("any hand"):
         return None
-    return han - sum(part.startswith(CHEAPER_OPEN) for part in label.split(" + "))
+    return han - sum(CHEAPER_OPEN.get(part.split()[0], 0) for part in label.split(" + ")
+                     if "doukou" not in part)
 
 
 def least_fu(called_sets, is_open, tsumo):
@@ -465,31 +488,39 @@ class Future:
         np.add.at(self.s, (np.arange(samples)[:, None], wall[picks]), 1)
         self.fits, self.memo = {}, {}
 
+    def fit(self, s, tile, change):
+        """Which table rows fit inside which distinct suit holdings, as packed bits."""
+        c = self.s[:, s * 9:s * 9 + 9].copy()
+        if tile is not None:
+            c[:, tile % 9] += change
+        t = (HONOR if s == 3 else SUIT)[0]
+        _, first, back = np.unique(c @ 6 ** np.arange(c.shape[1]), return_index=True,
+                                   return_inverse=True)
+        uniq = c[first]
+        rows = np.flatnonzero((t <= c.max(0)).all(1))
+        ok = None
+        for j in range(t.shape[1]):
+            enough = np.packbits(uniq[None, :, j] >= np.arange(5)[:, None], axis=1)
+            fits = enough[t[rows, j]]               # [row, holding]: enough of tile j?
+            ok = fits if ok is None else ok & fits
+        keep = ok.any(1)
+        return rows[keep], ok[keep], back.ravel(), len(uniq)
+
     def suit(self, s, conds, tile, change):
-        """[group, sample]: can this suit supply that many sets/pair?"""
+        """For each group, which samples can supply it from this suit: packed bits or None."""
         tile = tile if tile is not None and tile // 9 == s else None
         key = (s, tile, change if tile is not None else 0)
         if key + (conds,) in self.memo:
             return self.memo[key + (conds,)]
-        t = (HONOR if s == 3 else SUIT)[0]
         if key not in self.fits:
-            c = self.s[:, s * 9:s * 9 + 9].copy()
-            if tile is not None:
-                c[:, tile % 9] += change
-            uniq, back = np.unique(c, axis=0, return_inverse=True)
-            rows = np.flatnonzero((t <= c.max(0)).all(1))
-            ok = np.ones((len(rows), len(uniq)), bool)
-            for j in range(t.shape[1]):
-                ok &= t[rows, j, None] <= uniq[None, :, j]
-            keep = ok.any(1)
-            self.fits[key] = rows[keep], ok[keep], back.ravel()
-        rows, ok, back = self.fits[key]
+            self.fits[key] = self.fit(*key)
+        rows, ok, back, n = self.fits[key]
         m = mask(s == 3, conds)[rows]
-        rows, ok = rows[m], ok[m]
-        group = np.searchsorted(STARTS[s == 3], rows, side="right") - 1
-        out = np.zeros((10, len(self.s)), bool)
-        for g in np.unique(group):
-            out[g] = ok[group == g].any(0)[back]
+        rows, ok, out = rows[m], ok[m], []
+        edges = [*np.searchsorted(rows, STARTS[s == 3]), len(rows)]     # rows are in group order
+        for lo, hi in zip(edges, edges[1:]):
+            out.append(np.packbits(np.unpackbits(np.bitwise_or.reduce(ok[lo:hi]), count=n)[back])
+                       if hi > lo else None)
         self.memo[key + (conds,)] = out
         return out
 
@@ -502,11 +533,11 @@ class Future:
                 return (c[:, ORPHANS] > 0).all(1) & (c[:, ORPHANS] > 1).any(1)
             return ((c >= 2).sum(1) >= 7) & (c[:, must_pair(route)] >= 2).all(1)
         p = [self.suit(s, route[s], tile, change) for s in range(4)]
-        out = np.zeros(len(self.s), bool)
-        for a, b, c, d in SPLITS:
-            if p[0][a].any() and p[1][b].any() and p[2][c].any() and p[3][d].any():
-                out |= p[0][a] & p[1][b] & p[2][c] & p[3][d]
-        return out
+        some = [np.array([x is not None for x in q]) for q in p]
+        out = np.zeros((len(self.s) + 7) // 8, np.uint8)
+        for a, b, c, d in SPLITS[np.all([some[s][SPLITS[:, s]] for s in range(4)], 0)].tolist():
+            out |= p[0][a] & p[1][b] & p[2][c] & p[3][d]
+        return np.unpackbits(out, count=len(self.s)).view(bool)
 
 
 # ---------- advice ----------
@@ -535,6 +566,13 @@ def draws(have, avail, route, distance=distance):
                 got[t] = avail[t] - have[t] + 1
             have[t] -= 1
     return got
+
+
+def waits(have, shapes, kans=()):
+    """Tiles that finish the shape, even with no yaku or none left: what furiten checks."""
+    full = [4 - (t in kans) for t in range(34)]
+    return [t for t in range(34) if have[t] < full[t] and
+            distance([h + (k == t) for k, h in enumerate(have)], full, shapes) == 0]
 
 
 def discards(have, avail, route, dora, called=(0,) * 34, lone_reds=(), distance=distance):
@@ -576,13 +614,13 @@ def read_dora(dora, indicator):
 
 def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
          draws_left=12, top=5, melds="", red_fives=True, goal="passes_rival",
-         forbid=(), quick=False):
+         forbid=(), quick=False, my_discards=""):
     """The advice behind plan_hand.
 
     forbid: tiles I may not cut this turn. quick: fewer samples and no best_draws,
     but adds "worth", the average result over all futures, to compare positions.
     """
-    if not red_fives and "0" in hand + melds + dora + indicator + visible:
+    if not red_fives and "0" in hand + melds + dora + indicator + visible + my_discards:
         raise ValueError("0 means a red five, but red_fives is off; write it as 5")
     have, reds = parse(hand)            # concealed tiles; called ones are added below
     n = sum(have)
@@ -603,22 +641,23 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
         raise ValueError("draws_left must be 0-18")
     indicators = read_dora(dora, indicator)
     doras = [next_tile(t) for t in indicators]
-    seen = parse(visible)[0]
+    mine = parse(my_discards)[0]
+    seen = [a + b for a, b in zip(parse(visible)[0], mine)]
     # A kan's fourth tile fills no set, so for building hands it is gone too.
     avail = [4 - seen[t] - indicators.count(t) - kans.count(t) for t in range(34)]
     for t in range(34):
         if have[t] + called[t] > avail[t]:
-            raise ValueError(f"more than four {name(t)} between hand, melds, visible "
-                             "and indicator")
+            raise ValueError(f"more than four {name(t)} between hand, melds, visible, "
+                             "my_discards, and indicator")
     # Cuts never cost a red five by accident: with a plain one beside it, cut that.
     held = {s * 9 + 4 for s in reds}
     lone_reds = {t for t in held if have[t] == 1}
 
     def cut_tile(key, t):
         red = f"0{name(t)[1]}"
-        if t in lone_reds:
-            return {key: red}
-        return {key: name(t)} | ({"keep": red} if t in held else {})
+        out = {key: red} if t in lone_reds else \
+            {key: name(t)} | ({"keep": red} if t in held else {})
+        return out | ({"furiten": True} if makes_furiten(t) else {})
 
     base_note = {"hand": show(have, reds), "dora": [name(t) for t in doras],
                  "seat_wind": HONORS[seat], "round_wind": HONORS[rnd]}
@@ -647,12 +686,24 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
                 low = min(won, key=lambda x: (x["base"], x["han"]))
                 return base_note | {"already_complete": True, "score": describe(low)}
         # "any four sets and a pair" can't win once open, so only count real yaku
-        basics = [r for label, route, han, pinfu in routes(values, [], double_wind)
-                  if open_han(label, han, pinfu) and (r := lock(route, called_sets))]
+        basics = [r for label, route, han, pinfu in routes(values, [], double_wind, kans=kans)
+                  if open_han(label, han, pinfu) and label != "sanankou"
+                  and (r := lock(route, called_sets))]
     near = min(distance(have, avail, r) for r in basics)
     # Tenpai at ryuukyoku needs only a shape, so any four sets and a pair will do.
     shapes = [r for r in (lock(x, called_sets) for x in (((),) * 4, "pairs", "orphans")) if r]
     to_tenpai = partial(keiten_distance, kans=kans)
+
+    @lru_cache(None)
+    def makes_furiten(t):
+        """Would cutting t leave me tenpai on a tile I've discarded, t included?"""
+        rest = [h - (k == t) for k, h in enumerate(have)]
+        return any(mine[w] or w == t for w in waits(rest, shapes, kans))
+
+    furiten = [w for w in waits(have, shapes, kans) if mine[w]] if n == 13 else []
+    if furiten:
+        base_note["furiten"] = ("I'm tenpai but have discarded " + " ".join(map(name, furiten))
+                                + ", so I can't ron with this wait. Tsumo still wins.")
     away = max(0, to_tenpai(have, avail, shapes) - 1)
     keiten = {"ryuukyoku": {"tiles_from_tenpai": away} | (
         {"cuts": [cut_tile("cut", t) for t, _ in discards(
@@ -679,8 +730,9 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
 
     future = Future(have, avail, draws_left, samples=5000 if quick else 20000)
     candidates = []
-    for label, route, yaku_han, pinfu in routes(values, doras, double_wind, reds,
-                                                kans):
+    for label, route, yaku_han, pinfu in routes(
+            values, doras, double_wind, reds, kans,
+            [first for kind, first in called_sets if kind in ("pon", "kan")]):
         route = lock(route, called_sets)
         if is_open:
             yaku_han = open_han(label, yaku_han, pinfu)
@@ -695,14 +747,24 @@ def plan(hand, dora, indicator, rnd, seat, visible, judge=None, can_riichi=True,
             ron_fu, tsumo_fu = 30, 20
         else:
             ron_fu, tsumo_fu = (least_fu(called_sets, is_open, t) for t in (False, True))
-        yakuman = yaku_han >= 13
-        ron = base_points(han, ron_fu, yakuman)
-        tsumo = base_points(han + (not is_open), tsumo_fu, yakuman)  # closed tsumo: +1 han
-        passes = {h: judge(tsumo if h == "tsumo" else ron, h) for h in HOWS} if judge else None
-        if distance(have, avail, route) > near + 3:
+        away_now = distance(have, avail, route)
+        if away_now > near + 3:
             continue
-        candidates.append((ron, label, route, passes, pinfu,
-                           "yakuman" if yakuman else f"{han} han"))
+        yakuman = yaku_han >= 13
+        tsumo = base_points(han + (not is_open), tsumo_fu, yakuman)  # closed tsumo: +1 han
+        if not is_open and "toitoi" in label:
+            tsumo = base_points(13, tsumo_fu, True)             # always suuankou
+        # A ron can finish one of the three triplets, and then it isn't sanankou.
+        sanankou = label.startswith("sanankou")
+        no_ron = sanankou and not can_riichi or bool(furiten) and away_now == 1
+        ron = 0 if no_ron and sanankou else base_points(han - 2 * sanankou, ron_fu,
+                                                        yakuman and not sanankou)
+        paid_by_pao = label.startswith(("daisangen", "daisuushii"))
+        passes = {h: (h == "tsumo" or not no_ron) and
+                  judge(tsumo if h == "tsumo" else ron, h, paid_by_pao)
+                  for h in HOWS} if judge else None
+        candidates.append((ron, label, route, passes, pinfu, "yakuman" if yakuman else
+                           f"{han} han" + " by tsumo" * sanankou))
 
     def rank(must_pass):
         goals = []
@@ -815,7 +877,7 @@ def possible_calls(have, tile, from_left):
     return calls
 
 
-def ron_advice(have, reds, x, called_sets, ctx):
+def ron_advice(have, reds, x, called_sets, ctx, mine):
     """(advice, why, score) if the discard x wins, else None."""
     target = [h + (t == x) for t, h in enumerate(have)]
     for m in called_sets:
@@ -825,6 +887,12 @@ def ron_advice(have, reds, x, called_sets, ctx):
                 ctx["seat"], False, called_sets, ctx["red_fives"])
     if not won:
         return None
+    full = [t - (k == x) for k, t in enumerate(target)]
+    shapes = [r for r in (lock(s, called_sets) for s in (((),) * 4, "pairs", "orphans")) if r]
+    furiten = [w for w in waits(full, shapes, kan_tiles(called_sets)) if mine[w]]
+    if furiten:
+        return ("skip", "This tile completes the hand, but I've discarded "
+                + " ".join(map(name, furiten)) + ", so I'm furiten and can't ron.", None)
     enough = {h: ctx["judge"](won["base"], h) for h in HOWS[:2]} if ctx["judge"] else {}
     shown = describe(won) | ({ctx["goal"]: enough} if enough else {})
     if all(enough.values()):
@@ -838,7 +906,7 @@ def ron_advice(have, reds, x, called_sets, ctx):
 
 
 def compare_calls(hand, tile, from_left, melds, visible, draws_left, can_riichi,
-                  keiten_helps=False, **ctx):
+                  keiten_helps=False, my_discards="", **ctx):
     """Weigh skipping a discard against each way of calling it.
 
     keiten_helps: would being tenpai at ryuukyoku keep my deal or reach the goal?
@@ -854,7 +922,7 @@ def compare_calls(hand, tile, from_left, melds, visible, draws_left, can_riichi,
     if reds & tile_red:
         raise ValueError("only one red five per suit is supported")
     x = counts.index(1)
-    shared = dict(ctx, draws_left=draws_left, quick=True, top=1)
+    shared = dict(ctx, draws_left=draws_left, quick=True, top=1, my_discards=my_discards)
 
     def option(label, result):
         out = {"option": label, "worth": round(100 * float(result.get("worth", 0)), 1),
@@ -885,7 +953,8 @@ def compare_calls(hand, tile, from_left, melds, visible, draws_left, can_riichi,
         options.append(option(f"{kind} {meld}", result))
 
     skip, calls = options[0], sorted(options[1:], key=lambda o: -o["worth"])
-    ron = ron_advice(have, reds | tile_red | called_reds, x, called_sets, ctx)
+    ron = ron_advice(have, reds | tile_red | called_reds, x, called_sets, ctx,
+                     parse(my_discards)[0])
     if ron:
         advice, why = ron[:2]
     elif not calls:
@@ -902,12 +971,12 @@ def compare_calls(hand, tile, from_left, melds, visible, draws_left, can_riichi,
                                    "makes the hand cheaper.")
     else:
         advice, why = "skip", "Calling is not clearly better, and skipping keeps more options."
-    return {"advice": advice, "why": why} | ({"ron": ron[2]} if ron else {}) | {
+    return {"advice": advice, "why": why} | ({"ron": ron[2]} if ron and ron[2] else {}) | {
         "options": [skip, *calls],
         "worth_means": ("best-case chance of a win that reaches the goal, as a percent"
                         if ctx["judge"] else "average points by ron, as a percent of a mangan")
         + "; for comparing options, not predicting",
         "assumes": "Cuts follow kuikae, and I have not declared riichi. Assumes nobody else wins "
                    "first, which favors skipping: lean toward calling late in the hand or when "
-                   "someone looks close to winning. Ignores furiten, danger from opponents, "
+                   "someone looks close to winning. Ignores danger from opponents, "
                    "later calls, and the new dora from a kan."}

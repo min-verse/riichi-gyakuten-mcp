@@ -13,7 +13,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from hand import compare_calls, plan
-from points import (at_draw, avoiding_last, hands, not_last, options,  # noqa: F401
+from points import (at_draw, avoiding_last, base_points, hands, not_last, options,  # noqa: F401
                     passing, settle)                    # (tests use hands)
 
 mcp = MCPServer("riichi-gyakuten")
@@ -34,10 +34,17 @@ def tool(fn):
     return fn
 
 
-def aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind, avoid_last):
+def check_pao(pao, me, scores):
+    if pao is not None and (scores is None or pao == me or pao not in range(4)):
+        raise ValueError("pao is another player's position, 0-3, and needs scores")
+
+
+def aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind, avoid_last,
+        pao=None):
     """Check the table state. Returns what plan() needs, and which rival is meant."""
     if avoid_last and scores is None:
         raise ValueError("avoid_last needs scores, me, and dealer")
+    check_pao(pao, me, scores)
     judge, goal = None, "avoids_last" if avoid_last else "passes_rival"
     seat = "ESWN".find(seat_wind.upper() or "S")
     if scores is not None:
@@ -53,8 +60,9 @@ def aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind, 
         losers = {"tsumo": [None], "ron_from_rival": [rival],
                   "ron_from_anyone_else": [p for p in range(4) if p not in (me, rival)]}
 
-        def judge(base, how):
-            return all(reached(settle(scores, me, dealer, honba, riichi_sticks, base, loser))
+        def judge(base, how, paid_by_pao=False):
+            return all(reached(settle(scores, me, dealer, honba, riichi_sticks, base, loser,
+                                      pao if paid_by_pao else None))
                        for loser in losers[how])
     rnd = "ESWN".find(round_wind.upper() or "?")
     if seat < 0 or rnd < 0:
@@ -65,7 +73,7 @@ def aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind, 
 
 @tool
 def comeback(scores: list[int], me: int, rival: int | None, dealer: int,
-             honba: int = 0, riichi_sticks: int = 0) -> dict:
+             honba: int = 0, riichi_sticks: int = 0, pao: int | None = None) -> dict:
     """Find the smallest hands that move me past a rival, or out of last place.
 
     Use for riichi mahjong questions like "what do I need to take first?" and "what
@@ -77,6 +85,8 @@ def comeback(scores: list[int], me: int, rival: int | None, dealer: int,
 
     scores: four current scores. me, rival, dealer: positions 0-3 in that list.
     rival: null if the question is only about avoiding last place.
+    pao: the player who fed me the call completing three dragon or four wind sets, if
+      any. They pay for that yakuman, and "yakuman_with_pao" says if it is enough.
     riichi_sticks: 1000-point sticks on the table, including mine if I declared.
     Scores must already have declared riichi sticks subtracted.
     """
@@ -88,8 +98,15 @@ def comeback(scores: list[int], me: int, rival: int | None, dealer: int,
     if honba < 0 or riichi_sticks < 0:
         raise ValueError("honba and riichi_sticks cannot be negative")
 
+    check_pao(pao, me, scores)
     args = (scores, me, dealer, honba, riichi_sticks)
     last = {"avoid_last": avoiding_last(*args)}
+    if pao is not None:
+        reached = not_last(me) if rival is None else passing(me, rival)
+        last["yakuman_with_pao"] = {
+            f"ron_from_player_{p}": reached(settle(*args, base_points(13, 30, True), p, pao))
+            for p in range(4) if p != me} | {
+            "tsumo": reached(settle(*args, base_points(13, 30, True), None, pao))}
     if rival is None:
         return last
     other = next(p for p in range(4) if p not in (me, rival))
@@ -108,7 +125,8 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
               dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
               visible: str = "", draws_left: int = 12,
               melds: str | None = None, red_fives: bool = True,
-              last_hand: bool = False, avoid_last: bool = False) -> dict:
+              last_hand: bool = False, avoid_last: bool = False, my_discards: str = "",
+              pao: int | None = None, extra_round: bool = True) -> dict:
     """Plan a riichi hand: which yaku to aim for, what to draw, what to cut.
 
     Pass scores to recommend hands big enough to move me past the rival. If none is
@@ -130,9 +148,9 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
       "7777z"; a closed kan goes in brackets, "[7777z]", and keeps the hand closed.
       Leave it out if I have none. These tiles are locked and do not go in hand.
       An open hand can't riichi, so every route returned has another yaku.
-    visible: tiles seen in discards and other players' calls. If someone else has a
+    visible: tiles seen in other players' discards and calls. If someone else has a
       kan, list all four ("4444s"), so no route uses that tile. My hand, my melds,
-      and the indicator are already counted.
+      my_discards, and the indicator are already counted.
     draws_left: my remaining draws this round (0-18).
     red_fives: whether the game has one red five per suit (aka-ari). Set it to
       false only if the user says there are none (aka-nashi), and write 5, not 0.
@@ -143,17 +161,22 @@ def plan_hand(hand: str, dora: str = "", dora_indicator: str = "",
     avoid_last: true if the aim is not finishing fourth, rather than passing one
       rival. Needs scores. rival is then ignored: "rival" in the result is the lowest
       other player, and each route says avoids_last instead of passes_rival.
+    my_discards: every tile I have discarded, to check furiten. A cut marked furiten
+      leaves me tenpai but unable to ron.
+    pao: the player who fed me the call completing three dragon or four wind sets, if
+      any. They pay for that yakuman. Needs scores.
+    extra_round: whether the game goes on past the last hand while nobody has 30,000.
     """
     if last_hand and scores is None:
         raise ValueError("last_hand needs scores, me, rival, and dealer")
     ctx, rival = aim(scores, me, rival, dealer, honba, riichi_sticks, round_wind, seat_wind,
-                     avoid_last)
+                     avoid_last, pao)
     result = plan(hand, dora, dora_indicator, visible=visible, draws_left=draws_left,
-                  melds=melds or "", red_fives=red_fives, **ctx)
+                  melds=melds or "", red_fives=red_fives, my_discards=my_discards, **ctx)
     if scores is not None and "ryuukyoku" in result:
         reached = not_last(me) if avoid_last else passing(me, rival)
         result["ryuukyoku"] |= at_draw(scores, me, rival, dealer, last_hand, reached,
-                                       ctx["goal"])
+                                       ctx["goal"], extra_round)
     if avoid_last:
         result["rival"] = rival
     return result
@@ -165,7 +188,8 @@ def should_call(hand: str, discard: str, from_left: bool, dora: str = "",
                 scores: list[int] | None = None, me: int = 0, rival: int = 1,
                 dealer: int = 0, honba: int = 0, riichi_sticks: int = 0,
                 visible: str = "", draws_left: int = 12, melds: str | None = None,
-                red_fives: bool = True, avoid_last: bool = False) -> dict:
+                red_fives: bool = True, avoid_last: bool = False,
+                my_discards: str = "") -> dict:
     """Should I call pon, chi, or kan on a discard, or skip it?
 
     Use when another player has just discarded a tile I could take. Weighs each legal
@@ -189,7 +213,7 @@ def should_call(hand: str, discard: str, from_left: bool, dora: str = "",
             for x in o["by_tenpai_players"].values())
     return compare_calls(hand, discard, from_left, melds or "", visible, draws_left,
                          keiten_helps=keiten_helps, dora=dora, indicator=dora_indicator,
-                         red_fives=red_fives, **ctx)
+                         red_fives=red_fives, my_discards=my_discards, **ctx)
 
 
 if __name__ == "__main__":
